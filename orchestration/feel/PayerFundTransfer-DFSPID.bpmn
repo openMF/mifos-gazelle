@@ -223,6 +223,7 @@
           <zeebe:output source="=&#34;PENDING&#34;" target="transferOutcome" />
           <zeebe:output source="=transferExpiration" target="transferExpiration" />
           <zeebe:output source="=transferFinalQueryAt" target="transferFinalQueryAt" />
+          <zeebe:output source="=null" target="operatorDecision" />
         </zeebe:ioMapping>
       </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_1ptml7u</bpmn:incoming>
@@ -234,11 +235,11 @@
       </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_1222rpl</bpmn:incoming>
       <bpmn:incoming>SequenceFlow_1k13ccu</bpmn:incoming>
+      <bpmn:incoming>SequenceFlow_11ybwbd</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1emjz5s</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:exclusiveGateway id="ExclusiveGateway_0pt13yl" name="Committed?" default="Flow_NotCommitted">
       <bpmn:incoming>SequenceFlow_0hjdph9</bpmn:incoming>
-      <bpmn:incoming>SequenceFlow_11ybwbd</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1222rpl</bpmn:outgoing>
       <bpmn:outgoing>Flow_NotCommitted</bpmn:outgoing>
     </bpmn:exclusiveGateway>
@@ -247,6 +248,7 @@
         <zeebe:taskDefinition type="send-success-to-channel" />
       </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_02o4g3y</bpmn:incoming>
+      <bpmn:incoming>Flow_Op2BookedManually</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_0zv37c6</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:serviceTask id="ServiceTask_11tm277" name="Send Error Event To Channel" implementation="##WebService">
@@ -269,18 +271,18 @@
       </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_1ic2uyb</bpmn:incoming>
       <bpmn:incoming>SequenceFlow_0wlity5</bpmn:incoming>
+      <bpmn:incoming>Flow_Op1Rejected</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1gmvm2h</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:exclusiveGateway id="ExclusiveGateway_0k9ji7s" default="SequenceFlow_11ybwbd">
+    <bpmn:exclusiveGateway id="ExclusiveGateway_0k9ji7s" name="operator decision?" default="Flow_Op1NoDecision">
       <bpmn:incoming>SequenceFlow_0jviy8g</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_11ybwbd</bpmn:outgoing>
-      <bpmn:outgoing>SequenceFlow_0udfio5</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Op1Rejected</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Op1NoDecision</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:receiveTask id="ReceiveTask_0gecnyd" name="Receive operator decision" implementation="##WebService" messageRef="Message_1jjvt71">
-      <bpmn:extensionElements>
-        <zeebe:taskDefinition type="send-to-operator" />
-      </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_13qetbt</bpmn:incoming>
+      <bpmn:incoming>Flow_Op1NoDecision</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_0jviy8g</bpmn:outgoing>
     </bpmn:receiveTask>
     <bpmn:exclusiveGateway id="ExclusiveGateway_13igpl7" default="SequenceFlow_1ptml7u">
@@ -300,9 +302,6 @@
       <bpmn:incoming>SequenceFlow_1md51ht</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_13qetbt</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:endEvent id="EndEvent_0guxwev" name="Operator manual override">
-      <bpmn:incoming>SequenceFlow_0ntctr3</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:endEvent id="EndEvent_Failed_BlockFunds" name="Transfer aborted, failed to block">
       <bpmn:incoming>SequenceFlow_0r1oaqw</bpmn:incoming>
     </bpmn:endEvent>
@@ -318,53 +317,46 @@
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="notify-ams-failure" />
       </bpmn:extensionElements>
-      <bpmn:incoming>SequenceFlow_0t11txa</bpmn:incoming>
+      <bpmn:incoming>Flow_BookFailedToNotify</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1g74z3o</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:serviceTask id="ServiceTask_1bb58uu" name="Notify AMS Release Block failure" implementation="##WebService">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="notify-ams-failure" />
       </bpmn:extensionElements>
-      <bpmn:incoming>SequenceFlow_0jgx2x0</bpmn:incoming>
+      <bpmn:incoming>Flow_ReleaseFailedToNotify</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1tq3ry1</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:receiveTask id="ReceiveTask_0nax9ah" name="Receive operator decision" implementation="##WebService" messageRef="Message_1jjvt71">
-      <bpmn:extensionElements>
-        <zeebe:taskDefinition type="send-to-operator" />
-      </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_1g74z3o</bpmn:incoming>
+      <bpmn:incoming>Flow_Op2NoDecision</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_0xh7fo1</bpmn:outgoing>
     </bpmn:receiveTask>
     <bpmn:receiveTask id="ReceiveTask_024aden" name="Receive operator decision" implementation="##WebService" messageRef="Message_1jjvt71">
-      <bpmn:extensionElements>
-        <zeebe:taskDefinition type="send-to-operator" />
-      </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_1tq3ry1</bpmn:incoming>
+      <bpmn:incoming>Flow_Op3NoDecision</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1k0in2i</bpmn:outgoing>
     </bpmn:receiveTask>
-    <bpmn:exclusiveGateway id="ExclusiveGateway_0ssu5g4" default="SequenceFlow_0wlity5">
+    <bpmn:exclusiveGateway id="ExclusiveGateway_0ssu5g4" name="operator decision?" default="Flow_Op3NoDecision">
       <bpmn:incoming>SequenceFlow_1k0in2i</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_0wlity5</bpmn:outgoing>
-      <bpmn:outgoing>SequenceFlow_0ntctr3</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Op3ReleasedManually</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Op3NoDecision</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:serviceTask id="ServiceTask_0932xyi" name="Send Failed Fund Transfer Event To Channel" implementation="##WebService">
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="send-error-to-channel" />
       </bpmn:extensionElements>
       <bpmn:incoming>SequenceFlow_17okil0</bpmn:incoming>
+      <bpmn:incoming>Flow_Op3ReleasedManually</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_0ogstcm</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:exclusiveGateway id="ExclusiveGateway_0ec5zgm" default="SequenceFlow_1k13ccu">
+    <bpmn:exclusiveGateway id="ExclusiveGateway_0ec5zgm" name="operator decision?" default="Flow_Op2NoDecision">
       <bpmn:incoming>SequenceFlow_0xh7fo1</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1k13ccu</bpmn:outgoing>
-      <bpmn:outgoing>SequenceFlow_14hz2nf</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Op2BookedManually</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Op2NoDecision</bpmn:outgoing>
     </bpmn:exclusiveGateway>
-    <bpmn:endEvent id="EndEvent_02ollka" name="Operator manual override">
-      <bpmn:incoming>SequenceFlow_14hz2nf</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:endEvent id="EndEvent_1f5l27f" name="Operator manual override">
-      <bpmn:incoming>SequenceFlow_0udfio5</bpmn:incoming>
-    </bpmn:endEvent>
     <bpmn:boundaryEvent id="BoundaryEvent_0q6xcye" name="no answer" attachedToRef="ReceiveTask_1cosqwx">
       <bpmn:outgoing>SequenceFlow_039x2o8</bpmn:outgoing>
       <bpmn:timerEventDefinition id="TimerEventDefinition_188nl0v">
@@ -379,10 +371,14 @@
     <bpmn:sequenceFlow id="SequenceFlow_1222rpl" name="COMMITTED" sourceRef="ExclusiveGateway_0pt13yl" targetRef="ServiceTask_14a9qdp">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=transferOutcome = "COMMITTED"</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="SequenceFlow_1k13ccu" sourceRef="ExclusiveGateway_0ec5zgm" targetRef="ServiceTask_14a9qdp" />
+    <bpmn:sequenceFlow id="SequenceFlow_1k13ccu" name="RETRY" sourceRef="ExclusiveGateway_0ec5zgm" targetRef="ServiceTask_14a9qdp">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorDecision = "RETRY"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SequenceFlow_1emjz5s" sourceRef="ServiceTask_14a9qdp" targetRef="ExclusiveGateway_0csfp64" />
     <bpmn:sequenceFlow id="SequenceFlow_039x2o8" sourceRef="BoundaryEvent_0q6xcye" targetRef="Gateway_QueryAgain" />
-    <bpmn:sequenceFlow id="SequenceFlow_11ybwbd" name="manually recovered from failure" sourceRef="ExclusiveGateway_0k9ji7s" targetRef="ExclusiveGateway_0pt13yl" />
+    <bpmn:sequenceFlow id="SequenceFlow_11ybwbd" name="COMMITTED" sourceRef="ExclusiveGateway_0k9ji7s" targetRef="ServiceTask_14a9qdp">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorDecision = "COMMITTED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SequenceFlow_1ic2uyb" name="REJECTED" sourceRef="Gateway_TransferRejected" targetRef="ServiceTask_17reizu">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=transferOutcome = "REJECTED"</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
@@ -392,21 +388,17 @@
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SequenceFlow_0r1oaqw" sourceRef="ServiceTask_11tm277" targetRef="EndEvent_Failed_BlockFunds" />
     <bpmn:sequenceFlow id="SequenceFlow_1md51ht" sourceRef="ServiceTask_19lh9dn" targetRef="ServiceTask_1qq6meu" />
-    <bpmn:sequenceFlow id="SequenceFlow_0wlity5" sourceRef="ExclusiveGateway_0ssu5g4" targetRef="ServiceTask_17reizu" />
+    <bpmn:sequenceFlow id="SequenceFlow_0wlity5" name="RETRY" sourceRef="ExclusiveGateway_0ssu5g4" targetRef="ServiceTask_17reizu">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorDecision = "RETRY"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SequenceFlow_1gmvm2h" sourceRef="ServiceTask_17reizu" targetRef="ExclusiveGateway_02653kj" />
     <bpmn:sequenceFlow id="SequenceFlow_0jviy8g" sourceRef="ReceiveTask_0gecnyd" targetRef="ExclusiveGateway_0k9ji7s" />
-    <bpmn:sequenceFlow id="SequenceFlow_0udfio5" sourceRef="ExclusiveGateway_0k9ji7s" targetRef="EndEvent_1f5l27f">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorManualOverride = true</bpmn:conditionExpression>
-    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SequenceFlow_13qetbt" sourceRef="ServiceTask_1qq6meu" targetRef="ReceiveTask_0gecnyd" />
-    <bpmn:sequenceFlow id="SequenceFlow_0t11txa" name="book funds&#10; failed?" sourceRef="ExclusiveGateway_0csfp64" targetRef="ServiceTask_0cg1tgf">
+    <bpmn:sequenceFlow id="SequenceFlow_0t11txa" name="book funds&#10; failed?" sourceRef="ExclusiveGateway_0csfp64" targetRef="Event_BookFailedStatusException">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=transferCreateFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="SequenceFlow_0ntctr3" sourceRef="ExclusiveGateway_0ssu5g4" targetRef="EndEvent_0guxwev">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorManualOverride = true</bpmn:conditionExpression>
-    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SequenceFlow_17okil0" sourceRef="ExclusiveGateway_02653kj" targetRef="ServiceTask_0932xyi" />
-    <bpmn:sequenceFlow id="SequenceFlow_0jgx2x0" name="release block&#10; failed?" sourceRef="ExclusiveGateway_02653kj" targetRef="ServiceTask_1bb58uu">
+    <bpmn:sequenceFlow id="SequenceFlow_0jgx2x0" name="release block&#10; failed?" sourceRef="ExclusiveGateway_02653kj" targetRef="Event_ReleaseFailedStatusException">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=transferReleaseFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="SequenceFlow_0ogstcm" sourceRef="ServiceTask_0932xyi" targetRef="EndEvent_Failed_Rejected" />
@@ -414,9 +406,6 @@
     <bpmn:sequenceFlow id="SequenceFlow_1tq3ry1" sourceRef="ServiceTask_1bb58uu" targetRef="ReceiveTask_024aden" />
     <bpmn:sequenceFlow id="SequenceFlow_0xh7fo1" sourceRef="ReceiveTask_0nax9ah" targetRef="ExclusiveGateway_0ec5zgm" />
     <bpmn:sequenceFlow id="SequenceFlow_1k0in2i" sourceRef="ReceiveTask_024aden" targetRef="ExclusiveGateway_0ssu5g4" />
-    <bpmn:sequenceFlow id="SequenceFlow_14hz2nf" sourceRef="ExclusiveGateway_0ec5zgm" targetRef="EndEvent_02ollka">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorManualOverride = true</bpmn:conditionExpression>
-    </bpmn:sequenceFlow>
     <bpmn:exclusiveGateway id="Gateway_TransferRejected" name="Rejected?" default="Flow_TransferPending">
       <bpmn:incoming>Flow_NotCommitted</bpmn:incoming>
       <bpmn:outgoing>SequenceFlow_1ic2uyb</bpmn:outgoing>
@@ -477,6 +466,28 @@
     <bpmn:sequenceFlow id="Flow_ToFinalQueryWait" name="no" sourceRef="Gateway_FinalQueryDone" targetRef="Event_WaitUntilFinalQuery" />
     <bpmn:sequenceFlow id="Flow_FinalQuery" sourceRef="Event_WaitUntilFinalQuery" targetRef="Task_QueryTransferStatus" />
     <bpmn:sequenceFlow id="Flow_UnknownToChannel" sourceRef="Event_TransferStatusUnknown" targetRef="ServiceTask_19lh9dn" />
+    <bpmn:intermediateThrowEvent id="Event_BookFailedStatusException" name="Book failed: operator needed">
+      <bpmn:incoming>SequenceFlow_0t11txa</bpmn:incoming>
+      <bpmn:outgoing>Flow_BookFailedToNotify</bpmn:outgoing>
+    </bpmn:intermediateThrowEvent>
+    <bpmn:intermediateThrowEvent id="Event_ReleaseFailedStatusException" name="Release failed: operator needed">
+      <bpmn:incoming>SequenceFlow_0jgx2x0</bpmn:incoming>
+      <bpmn:outgoing>Flow_ReleaseFailedToNotify</bpmn:outgoing>
+    </bpmn:intermediateThrowEvent>
+    <bpmn:sequenceFlow id="Flow_BookFailedToNotify" sourceRef="Event_BookFailedStatusException" targetRef="ServiceTask_0cg1tgf" />
+    <bpmn:sequenceFlow id="Flow_ReleaseFailedToNotify" sourceRef="Event_ReleaseFailedStatusException" targetRef="ServiceTask_1bb58uu" />
+    <bpmn:sequenceFlow id="Flow_Op1Rejected" name="REJECTED" sourceRef="ExclusiveGateway_0k9ji7s" targetRef="ServiceTask_17reizu">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorDecision = "REJECTED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Op1NoDecision" name="other" sourceRef="ExclusiveGateway_0k9ji7s" targetRef="ReceiveTask_0gecnyd" />
+    <bpmn:sequenceFlow id="Flow_Op2BookedManually" name="BOOKED_MANUALLY" sourceRef="ExclusiveGateway_0ec5zgm" targetRef="ServiceTask_0ekrhqt">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorDecision = "BOOKED_MANUALLY"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Op2NoDecision" name="other" sourceRef="ExclusiveGateway_0ec5zgm" targetRef="ReceiveTask_0nax9ah" />
+    <bpmn:sequenceFlow id="Flow_Op3ReleasedManually" name="RELEASED_MANUALLY" sourceRef="ExclusiveGateway_0ssu5g4" targetRef="ServiceTask_0932xyi">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=operatorDecision = "RELEASED_MANUALLY"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Op3NoDecision" name="other" sourceRef="ExclusiveGateway_0ssu5g4" targetRef="ReceiveTask_024aden" />
     <bpmn:group id="Group_0nlgr8s" categoryValueRef="CategoryValue_0v7ri8k" />
     <bpmn:group id="Group_173at5u" categoryValueRef="CategoryValue_0ptkm7b" />
     <bpmn:group id="Group_1dpom11" categoryValueRef="CategoryValue_1pzrnws" />
@@ -556,10 +567,6 @@
   </bpmn:category>
   <bpmndi:BPMNDiagram id="BPMNDiagram_1">
     <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="PayerFundTransfer-DFSPID">
-      <bpmndi:BPMNEdge id="SequenceFlow_14hz2nf_di" bpmnElement="SequenceFlow_14hz2nf">
-        <di:waypoint x="1125" y="730" />
-        <di:waypoint x="1494" y="730" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_1k0in2i_di" bpmnElement="SequenceFlow_1k0in2i">
         <di:waypoint x="1100" y="1140" />
         <di:waypoint x="1100" y="1105" />
@@ -582,33 +589,25 @@
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_0jgx2x0_di" bpmnElement="SequenceFlow_0jgx2x0">
         <di:waypoint x="1239" y="1005" />
-        <di:waypoint x="1239" y="1140" />
+        <di:waypoint x="1239" y="1044" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1247" y="1036" width="66" height="27" />
+          <dc:Bounds x="1162" y="1012" width="70" height="27" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_17okil0_di" bpmnElement="SequenceFlow_17okil0">
         <di:waypoint x="1264" y="980" />
         <di:waypoint x="1342" y="980" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="SequenceFlow_0ntctr3_di" bpmnElement="SequenceFlow_0ntctr3">
-        <di:waypoint x="1125" y="1080" />
-        <di:waypoint x="1494" y="1080" />
-      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_0t11txa_di" bpmnElement="SequenceFlow_0t11txa">
         <di:waypoint x="1239" y="655" />
-        <di:waypoint x="1239" y="780" />
+        <di:waypoint x="1239" y="694" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1242" y="688" width="55" height="27" />
+          <dc:Bounds x="1172" y="664" width="62" height="27" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_13qetbt_di" bpmnElement="SequenceFlow_13qetbt">
         <di:waypoint x="770" y="1200" />
         <di:waypoint x="770" y="1220" />
-      </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="SequenceFlow_0udfio5_di" bpmnElement="SequenceFlow_0udfio5">
-        <di:waypoint x="905" y="1260" />
-        <di:waypoint x="1494" y="1260" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_0jviy8g_di" bpmnElement="SequenceFlow_0jviy8g">
         <di:waypoint x="820" y="1260" />
@@ -621,6 +620,9 @@
       <bpmndi:BPMNEdge id="SequenceFlow_0wlity5_di" bpmnElement="SequenceFlow_0wlity5">
         <di:waypoint x="1100" y="1055" />
         <di:waypoint x="1100" y="1020" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1106" y="1030" width="34" height="14" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_1md51ht_di" bpmnElement="SequenceFlow_1md51ht">
         <di:waypoint x="770" y="1060" />
@@ -656,10 +658,10 @@
         <di:waypoint x="880" y="1340" />
         <di:waypoint x="1600" y="1340" />
         <di:waypoint x="1600" y="540" />
-        <di:waypoint x="940" y="540" />
-        <di:waypoint x="940" y="605" />
+        <di:waypoint x="1100" y="540" />
+        <di:waypoint x="1100" y="590" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="890" y="1344" width="160" height="14" />
+          <dc:Bounds x="890" y="1344" width="64" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_039x2o8_di" bpmnElement="SequenceFlow_039x2o8">
@@ -673,6 +675,9 @@
       <bpmndi:BPMNEdge id="SequenceFlow_1k13ccu_di" bpmnElement="SequenceFlow_1k13ccu">
         <di:waypoint x="1100" y="705" />
         <di:waypoint x="1100" y="670" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1106" y="680" width="34" height="14" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="SequenceFlow_1222rpl_di" bpmnElement="SequenceFlow_1222rpl">
         <di:waypoint x="965" y="630" />
@@ -1015,6 +1020,9 @@
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ExclusiveGateway_0k9ji7s_di" bpmnElement="ExclusiveGateway_0k9ji7s" isMarkerVisible="true">
         <dc:Bounds x="855" y="1235" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="912" y="1218" width="56" height="27" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ReceiveTask_0gecnyd_di" bpmnElement="ReceiveTask_0gecnyd" bioc:stroke="black" bioc:fill="white">
         <dc:Bounds x="720" y="1220" width="100" height="80" />
@@ -1027,12 +1035,6 @@
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ServiceTask_1qq6meu_di" bpmnElement="ServiceTask_1qq6meu">
         <dc:Bounds x="720" y="1120" width="100" height="80" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="EndEvent_0guxwev_di" bpmnElement="EndEvent_0guxwev" bioc:stroke="rgb(67, 160, 71)" bioc:fill="rgb(200, 230, 201)">
-        <dc:Bounds x="1494" y="1062" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1542" y="1076" width="83" height="27" />
-        </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="EndEvent_Failed_BlockFunds_di" bpmnElement="EndEvent_Failed_BlockFunds" bioc:stroke="rgb(229, 57, 53)" bioc:fill="rgb(255, 205, 210)">
         <dc:Bounds x="1494" y="862" width="36" height="36" />
@@ -1063,23 +1065,17 @@
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ExclusiveGateway_0ssu5g4_di" bpmnElement="ExclusiveGateway_0ssu5g4" isMarkerVisible="true">
         <dc:Bounds x="1075" y="1055" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1128" y="1048" width="56" height="27" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ServiceTask_0932xyi_di" bpmnElement="ServiceTask_0932xyi" bioc:stroke="rgb(30, 136, 229)" bioc:fill="rgb(187, 222, 251)">
         <dc:Bounds x="1342" y="940" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ExclusiveGateway_0ec5zgm_di" bpmnElement="ExclusiveGateway_0ec5zgm" isMarkerVisible="true">
         <dc:Bounds x="1075" y="705" width="50" height="50" />
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="EndEvent_02ollka_di" bpmnElement="EndEvent_02ollka" bioc:stroke="rgb(67, 160, 71)" bioc:fill="rgb(200, 230, 201)">
-        <dc:Bounds x="1494" y="712" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="1542" y="726" width="83" height="27" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="EndEvent_1f5l27f_di" bpmnElement="EndEvent_1f5l27f" bioc:stroke="rgb(67, 160, 71)" bioc:fill="rgb(200, 230, 201)">
-        <dc:Bounds x="1494" y="1242" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1542" y="1256" width="83" height="27" />
+          <dc:Bounds x="1128" y="698" width="56" height="27" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Group_0nlgr8s_di" bpmnElement="Group_0nlgr8s" bioc:stroke="black" bioc:fill="white">
@@ -1255,6 +1251,84 @@
       <bpmndi:BPMNEdge id="Flow_UnknownToChannel_di" bpmnElement="Flow_UnknownToChannel">
         <di:waypoint x="770" y="926" />
         <di:waypoint x="770" y="980" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="Event_BookFailedStatusException_di" bpmnElement="Event_BookFailedStatusException">
+        <dc:Bounds x="1221" y="694" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1262" y="698" width="76" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Event_ReleaseFailedStatusException_di" bpmnElement="Event_ReleaseFailedStatusException">
+        <dc:Bounds x="1221" y="1044" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1262" y="1048" width="76" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_BookFailedToNotify_di" bpmnElement="Flow_BookFailedToNotify">
+        <di:waypoint x="1239" y="730" />
+        <di:waypoint x="1239" y="780" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ReleaseFailedToNotify_di" bpmnElement="Flow_ReleaseFailedToNotify">
+        <di:waypoint x="1239" y="1080" />
+        <di:waypoint x="1239" y="1140" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Op1Rejected_di" bpmnElement="Flow_Op1Rejected">
+        <di:waypoint x="905" y="1260" />
+        <di:waypoint x="990" y="1260" />
+        <di:waypoint x="990" y="1000" />
+        <di:waypoint x="1050" y="1000" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="920" y="1264" width="56" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Op1NoDecision_di" bpmnElement="Flow_Op1NoDecision">
+        <di:waypoint x="880" y="1235" />
+        <di:waypoint x="880" y="1210" />
+        <di:waypoint x="800" y="1210" />
+        <di:waypoint x="800" y="1220" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="884" y="1196" width="30" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Op2BookedManually_di" bpmnElement="Flow_Op2BookedManually">
+        <di:waypoint x="1125" y="730" />
+        <di:waypoint x="1160" y="730" />
+        <di:waypoint x="1160" y="762" />
+        <di:waypoint x="1320" y="762" />
+        <di:waypoint x="1320" y="650" />
+        <di:waypoint x="1342" y="650" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1243" y="746" width="100" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Op2NoDecision_di" bpmnElement="Flow_Op2NoDecision">
+        <di:waypoint x="1075" y="730" />
+        <di:waypoint x="1040" y="730" />
+        <di:waypoint x="1040" y="820" />
+        <di:waypoint x="1050" y="820" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1008" y="784" width="30" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Op3ReleasedManually_di" bpmnElement="Flow_Op3ReleasedManually">
+        <di:waypoint x="1125" y="1080" />
+        <di:waypoint x="1160" y="1080" />
+        <di:waypoint x="1160" y="1110" />
+        <di:waypoint x="1320" y="1110" />
+        <di:waypoint x="1320" y="1000" />
+        <di:waypoint x="1342" y="1000" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1243" y="1094" width="110" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Op3NoDecision_di" bpmnElement="Flow_Op3NoDecision">
+        <di:waypoint x="1075" y="1080" />
+        <di:waypoint x="1040" y="1080" />
+        <di:waypoint x="1040" y="1180" />
+        <di:waypoint x="1050" y="1180" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1008" y="1134" width="30" height="14" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
