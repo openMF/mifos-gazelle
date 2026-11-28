@@ -83,7 +83,14 @@ check_protected() {
     user=$(kubectl get secret gazelle-console-auth -n "$INFRA_NAMESPACE" -o jsonpath='{.data.username}' 2>/dev/null | base64 -d)
     pass=$(kubectl get secret gazelle-console-auth -n "$INFRA_NAMESPACE" -o jsonpath='{.data.password}' 2>/dev/null | base64 -d)
     with_login=$(curl -sk -o /dev/null -w "%{http_code}" --max-time "$TIMEOUT" -u "$user:$pass" -L "$url" 2>/dev/null) || true
-    report "$label (401 without a login; with it)" "$with_login" true
+    # with the login, the console itself must answer (not another 401 or a 5xx)
+    if [[ "$with_login" =~ ^[123] ]]; then
+        printf "  ${GREEN}[PASS]${RESET} %-52s 401 without a login, HTTP %s with it\n" "$label" "$with_login"
+        PASS=$((PASS + 1))
+    else
+        printf "  ${RED}[FAIL]${RESET} %-52s HTTP %s with the login  ← CRITICAL\n" "$label" "$with_login"
+        FAIL=$((FAIL + 1))
+    fi
 }
 
 # check_no_ingress <label> <namespace> <ingress name>

@@ -173,7 +173,7 @@ Once `kubectl get pods -A` or `~/local/bin/k9s` shows all pods running:
 |---------|-----|-------|
 | vNext Admin UI | https://vnextadmin.mifos.gazelle.test | admin / superMegaPass |
 | Redpanda Console (Kafka UI) | https://redpanda-console.mifos.gazelle.test | console login* |
-| Mongo Express (MongoDB browser) | https://mongoexpress.mifos.gazelle.test | console login*, then admin / admin |
+| Mongo Express (MongoDB browser) | https://mongoexpress.mifos.gazelle.test | console login* |
 
 \* **Console login.** The consoles that show payment data, or can change it, sit behind a browser login (NGINX basic auth), so they aren't open to anyone who can reach the cluster's ingress. That covers Zeebe Operate, MinIO, Kibana, Elasticsearch, Redpanda and Mongo Express. The user is `console_username` in `config/config.ini` (`admin`). The password is `console_password`; when it's empty, one is generated on the first deploy. Read it with:
 

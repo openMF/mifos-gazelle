@@ -242,8 +242,10 @@ mongo-express:
   mongodbAdminUsername: root
   mongodbAdminPassword: mongoDbPas42
 
-  basicAuthUsername: admin
-  basicAuthPassword: admin
+  # mongo-express's own login is off: a browser sends one login, so it clashed with the NGINX console login
+  # (GAZ-387), which replaces it (it was admin / admin)
+  basicAuthUsername: ""
+  basicAuthPassword: ""
 
   extraEnv:
     - name: ME_CONFIG_MONGODB_URL
