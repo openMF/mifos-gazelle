@@ -254,7 +254,7 @@
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= callbackRetryCount &lt; maxCallbackRetry</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:exclusiveGateway id="Gateway_batchFailed" name="Notify failure?" default="Flow_145ut1o">
-      <bpmn:documentation>PHEE-512: every failure ends here, at "Batch Failed", not at the success gateway's "End". The importer marks a batch whose flow ends at an end event named *Failed as failed.</bpmn:documentation>
+      <bpmn:documentation>PHEE-512: every failure ends here, at "Batch Failed", not at the success gateway's "End". The importer marks a batch whose flow ends at an end event named *Failed as failed. With failure notifications on (bulk-processor sets them off), the flow ends at the notification ends instead, and the batch isn't marked.</bpmn:documentation>
       <bpmn:incoming>Flow_01p8efv</bpmn:incoming>
       <bpmn:incoming>Flow_07xk2cv</bpmn:incoming>
       <bpmn:incoming>Flow_1f1ibfg</bpmn:incoming>
@@ -829,13 +829,12 @@
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_0czqxi5_di" bpmnElement="Flow_0czqxi5">
-        <di:waypoint x="4970" y="255" />
-        <di:waypoint x="4970" y="215" />
-        <di:waypoint x="5460" y="215" />
+        <di:waypoint x="4995" y="280" />
+        <di:waypoint x="5460" y="280" />
         <di:waypoint x="5460" y="340" />
         <di:waypoint x="5500" y="340" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="5388" y="356" width="84" height="27" />
+          <dc:Bounds x="5005" y="262" width="130" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_08jjm67_di" bpmnElement="Flow_08jjm67">
@@ -847,12 +846,11 @@
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_145ut1o_di" bpmnElement="Flow_145ut1o">
-        <di:waypoint x="4995" y="280" />
-        <di:waypoint x="5102" y="280" />
-        <di:waypoint x="5102" y="320" />
+        <di:waypoint x="4970" y="305" />
+        <di:waypoint x="4970" y="320" />
         <di:waypoint x="5122" y="320" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="4998" y="378" width="84" height="27" />
+          <dc:Bounds x="4976" y="324" width="110" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_1rquimq_di" bpmnElement="Flow_1rquimq">
