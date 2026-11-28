@@ -74,6 +74,7 @@
     </bpmn:sequenceFlow>
     <bpmn:exclusiveGateway id="Gateway_1up9qwo">
       <bpmn:incoming>Flow_0fadq7p</bpmn:incoming>
+      <bpmn:incoming>Flow_lookupCallFailed</bpmn:incoming>
       <bpmn:outgoing>Flow_153sx5h</bpmn:outgoing>
       <bpmn:outgoing>Flow_01p8efv</bpmn:outgoing>
     </bpmn:exclusiveGateway>
@@ -499,9 +500,19 @@
         <zeebe:taskDefinition type="batchAccountLookup" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_0xq6gd6</bpmn:incoming>
-      <bpmn:outgoing>Flow_07t8xe1</bpmn:outgoing>
+      <bpmn:outgoing>Flow_lookupStarted</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:sequenceFlow id="Flow_07t8xe1" sourceRef="Activity_1shcjuv" targetRef="Activity_00fkilg" />
+    <bpmn:sequenceFlow id="Flow_lookupStarted" sourceRef="Activity_1shcjuv" targetRef="Gateway_lookupStarted" />
+    <bpmn:exclusiveGateway id="Gateway_lookupStarted" name="Lookup started?" default="Flow_07t8xe1">
+      <bpmn:documentation>PHEE-511: if the batch account lookup call failed, no callback will come, so don't wait for it.</bpmn:documentation>
+      <bpmn:incoming>Flow_lookupStarted</bpmn:incoming>
+      <bpmn:outgoing>Flow_07t8xe1</bpmn:outgoing>
+      <bpmn:outgoing>Flow_lookupCallFailed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="Flow_07t8xe1" sourceRef="Gateway_lookupStarted" targetRef="Activity_00fkilg" />
+    <bpmn:sequenceFlow id="Flow_lookupCallFailed" name="Lookup call failed" sourceRef="Gateway_lookupStarted" targetRef="Gateway_1up9qwo">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=partyLookupFailed = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_0b2epzq" sourceRef="Activity_00fkilg" targetRef="Activity_1bu9y99" />
     <bpmn:sequenceFlow id="Flow_0fadq7p" sourceRef="Activity_1bu9y99" targetRef="Gateway_1up9qwo" />
     <bpmn:parallelGateway id="Gateway_1mfoqdt">
@@ -575,9 +586,23 @@
         <di:waypoint x="708" y="737" />
         <di:waypoint x="738" y="737" />
       </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_lookupStarted_di" bpmnElement="Flow_lookupStarted">
+        <di:waypoint x="518" y="777" />
+        <di:waypoint x="518" y="815" />
+      </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_07t8xe1_di" bpmnElement="Flow_07t8xe1">
-        <di:waypoint x="568" y="737" />
-        <di:waypoint x="608" y="737" />
+        <di:waypoint x="543" y="840" />
+        <di:waypoint x="658" y="840" />
+        <di:waypoint x="658" y="777" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_lookupCallFailed_di" bpmnElement="Flow_lookupCallFailed">
+        <di:waypoint x="518" y="865" />
+        <di:waypoint x="518" y="915" />
+        <di:waypoint x="898" y="915" />
+        <di:waypoint x="898" y="762" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="660" y="920" width="90" height="14" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_0avvjpj_di" bpmnElement="Flow_0avvjpj">
         <di:waypoint x="1768" y="712" />
@@ -1242,6 +1267,12 @@
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Activity_00fkilg_di" bpmnElement="Activity_00fkilg" bioc:stroke="rgb(30, 136, 229)" bioc:fill="rgb(187, 222, 251)">
         <dc:Bounds x="608" y="697" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_lookupStarted_di" bpmnElement="Gateway_lookupStarted" isMarkerVisible="true">
+        <dc:Bounds x="493" y="815" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="420" y="850" width="70" height="14" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Activity_1shcjuv_di" bpmnElement="Activity_1shcjuv" bioc:stroke="rgb(30, 136, 229)" bioc:fill="rgb(187, 222, 251)">
         <dc:Bounds x="468" y="697" width="100" height="80" />
