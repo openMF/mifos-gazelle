@@ -504,14 +504,14 @@
     </bpmn:serviceTask>
     <bpmn:sequenceFlow id="Flow_lookupStarted" sourceRef="Activity_1shcjuv" targetRef="Gateway_lookupStarted" />
     <bpmn:exclusiveGateway id="Gateway_lookupStarted" name="Lookup started?" default="Flow_07t8xe1">
-      <bpmn:documentation>PHEE-511: if the batch account lookup call failed, no callback will come, so don't wait for it.</bpmn:documentation>
+      <bpmn:documentation>PHEE-511: if the batch account lookup call failed, no callback will come, so don't wait for it. The condition is null-safe: on Zeebe 8.2 an undefined variable in a condition is an incident, and bulk-processor before PHEE-507 doesn't set partyLookupFailed when the call succeeds.</bpmn:documentation>
       <bpmn:incoming>Flow_lookupStarted</bpmn:incoming>
       <bpmn:outgoing>Flow_07t8xe1</bpmn:outgoing>
       <bpmn:outgoing>Flow_lookupCallFailed</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:sequenceFlow id="Flow_07t8xe1" sourceRef="Gateway_lookupStarted" targetRef="Activity_00fkilg" />
     <bpmn:sequenceFlow id="Flow_lookupCallFailed" name="Lookup call failed" sourceRef="Gateway_lookupStarted" targetRef="Gateway_1up9qwo">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=partyLookupFailed = true</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=is defined(partyLookupFailed) and partyLookupFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_0b2epzq" sourceRef="Activity_00fkilg" targetRef="Activity_1bu9y99" />
     <bpmn:sequenceFlow id="Flow_0fadq7p" sourceRef="Activity_1bu9y99" targetRef="Gateway_1up9qwo" />
