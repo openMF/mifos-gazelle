@@ -259,6 +259,27 @@ def check_data_loaded(domain, config_path=None, debug=False):
 # keep waiting for in-progress mojaloop batches)
 # ---------------------------------------------------------------------------
 
+def console_auth(namespace="infra"):
+    """
+    The login for the consoles behind NGINX basic auth (GAZ-387), from the
+    gazelle-console-auth secret, as a (user, password) tuple; None if it can't be read.
+    """
+    try:
+        values = []
+        for key in ("username", "password"):
+            out = subprocess.run(
+                ["kubectl", "get", "secret", "gazelle-console-auth", "-n", namespace,
+                 "-o", f"jsonpath={{.data.{key}}}"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if out.returncode != 0 or not out.stdout:
+                return None
+            values.append(base64.b64decode(out.stdout).decode())
+        return tuple(values)
+    except Exception:
+        return None
+
+
 def count_zeebe_incidents(domain):
     """
     Count unresolved Zeebe incidents via Elasticsearch.
@@ -270,6 +291,7 @@ def count_zeebe_incidents(domain):
         resp = requests.post(
             f"http://elasticsearch.{domain}/zeebe-record_incident_*/_search",
             json={"size": 0, "query": {"term": {"value.state": "CREATED"}}},
+            auth=console_auth(),
             timeout=10,
         )
         if resp.status_code == 200:

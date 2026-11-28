@@ -10,7 +10,9 @@ spec:
   rbacEnabled: false
   secretEnabled: false
   configMapEnabled: false
-  ingressEnabled: true
+  # No ingress (GAZ-387, as GAZ-366 did for account-mapper): the AMS connector is called by Payment Hub in-cluster only, and has no authentication.
+  # Set true only on a private dev cluster.
+  ingressEnabled: false
   initContainerEnabled: true
   volMount:
     enabled: true

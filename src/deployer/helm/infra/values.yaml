@@ -170,6 +170,11 @@ redpanda-console:
   ingress:
     enabled: true
     className: nginx
+    annotations:
+      # basic auth (GAZ-387): the credentials are in the gazelle-console-auth secret; ./run.sh prints how to read them
+      nginx.ingress.kubernetes.io/auth-type: basic
+      nginx.ingress.kubernetes.io/auth-secret: gazelle-console-auth
+      nginx.ingress.kubernetes.io/auth-realm: "Mifos Gazelle"
     hosts:
       - host: redpanda-console.mifos.gazelle.test
         paths:
@@ -223,6 +228,11 @@ mongo-express:
   ingress:
     enabled: true
     ingressClassName: nginx
+    annotations:
+      # basic auth (GAZ-387): the credentials are in the gazelle-console-auth secret; ./run.sh prints how to read them
+      nginx.ingress.kubernetes.io/auth-type: basic
+      nginx.ingress.kubernetes.io/auth-secret: gazelle-console-auth
+      nginx.ingress.kubernetes.io/auth-realm: "Mifos Gazelle"
     hosts:
       - host: mongoexpress.mifos.gazelle.test
         paths:
@@ -300,6 +310,11 @@ elasticsearch:
     enabled: true
     ingressClassName: nginx
     hostname: elasticsearch.mifos.gazelle.test
+    annotations:
+      # basic auth (GAZ-387): the credentials are in the gazelle-console-auth secret; ./run.sh prints how to read them
+      nginx.ingress.kubernetes.io/auth-type: basic
+      nginx.ingress.kubernetes.io/auth-secret: gazelle-console-auth
+      nginx.ingress.kubernetes.io/auth-realm: "Mifos Gazelle"
     tls:
       - enabled: false
 
@@ -325,6 +340,11 @@ elasticsearch:
       enabled: true
       ingressClassName: nginx
       hostname: kibana.mifos.gazelle.test
+      annotations:
+        # basic auth (GAZ-387): the credentials are in the gazelle-console-auth secret; ./run.sh prints how to read them
+        nginx.ingress.kubernetes.io/auth-type: basic
+        nginx.ingress.kubernetes.io/auth-secret: gazelle-console-auth
+        nginx.ingress.kubernetes.io/auth-realm: "Mifos Gazelle"
       tls:
         enabled: false
 

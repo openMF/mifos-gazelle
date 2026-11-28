@@ -29,7 +29,9 @@ spec:
     aws-access-key: root
     aws-secret-key: password
     aws-region: ap-south-1
-  ingressEnabled: true
+  # No ingress (GAZ-387, as GAZ-366 did for account-mapper): connector-bulk is called by Payment Hub in-cluster only, and has no authentication.
+  # Set true only on a private dev cluster.
+  ingressEnabled: false
   ingress:
     className: nginx
     annotations:

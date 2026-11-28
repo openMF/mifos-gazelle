@@ -170,12 +170,15 @@ minio:
     size: 10Gi
   buckets:
     - name: paymenthub-ee
-      policy: public
+      # private (GAZ-387): it holds the batch files; Payment Hub reads and writes it with credentials
+      policy: none
   resources:
     requests:
       memory: 128Mi
+  # No ingress for the S3 API (GAZ-387): with it and the public bucket, anyone could list and download every batch
+  # file (payer and payee identifiers). Payment Hub reaches MinIO in-cluster (http://minio:9000).
   ingress:
-    enabled: true
+    enabled: false
     ingressClassName: nginx
     hosts: []    # override in ph_values.yaml with domain-specific hostname
   consoleIngress:
@@ -183,7 +186,11 @@ minio:
     ingressClassName: nginx
     path: /
     labels: {}
-    annotations: {}
+    annotations:
+      # basic auth (GAZ-387): the credentials are in the gazelle-console-auth secret; ./run.sh prints how to read them
+      nginx.ingress.kubernetes.io/auth-type: basic
+      nginx.ingress.kubernetes.io/auth-secret: gazelle-console-auth
+      nginx.ingress.kubernetes.io/auth-realm: "Mifos Gazelle"
     hosts: []    # override in ph_values.yaml with domain-specific hostname
 
 ############################################################
@@ -280,8 +287,10 @@ camunda-platform:
       limits:
         memory: 600Mi
     affinity: {}
+    # No ingress (GAZ-387): the gateway's gRPC API deploys BPMNs and starts, cancels and changes workflows, with no
+    # authentication. Workers and connectors reach it in-cluster.
     ingress:
-      enabled: true
+      enabled: false
       host: ""    # override in ph_values.yaml
 
   operate:
@@ -310,6 +319,11 @@ camunda-platform:
     affinity: {}
     ingress:
       enabled: true
+      annotations:
+        # basic auth (GAZ-387): the credentials are in the gazelle-console-auth secret; ./run.sh prints how to read them
+        nginx.ingress.kubernetes.io/auth-type: basic
+        nginx.ingress.kubernetes.io/auth-secret: gazelle-console-auth
+        nginx.ingress.kubernetes.io/auth-realm: "Mifos Gazelle"
       host: ""    # override in ph_values.yaml
 
   tasklist:
