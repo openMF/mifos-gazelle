@@ -125,10 +125,6 @@ spec:
       value: "password"
     - name: CHANNEL_TENANTSECONDARY_TENANT
       value: "bluebank"
-    - name: AMS
-      value: ""
-    - name: gsma_payee_tenant
-      value: "bluebank"
     - name: redis_idempotency_enabled
       value: "true"
     - name: redis_idempotency_keyFormat

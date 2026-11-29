@@ -112,8 +112,6 @@ spec:
       value: "http://paymenthub-ee-bulk-processor:80"
     - name: BULK_PROCESSOR_ENDPOINTS_BATCH_TRANSACTION
       value: "/batchtransactions"
-    - name: IDENTITY_MAPPER_CONTACTPOINT
-      value: "http://paymenthub-ee-account-mapper:80"
     # Port 8080 (tried first, based on /actuator/health) turned out to be a separate
     # management-only context -- POST /channel/transfer 404s there. Port 8443 plain HTTP
     # (not HTTPS -- jar default's scheme was also wrong) is where the real business route
