@@ -130,8 +130,10 @@ spec:
       value: "bluebank"
     - name: redis_idempotency_enabled
       value: "true"
+    # The batch is part of the idempotency key, so a request_id reused by a later batch isn't
+    # taken for a repeat once channel has PHEE-518. An older channel image doesn't know "batch" and leaves it out.
     - name: redis_idempotency_keyFormat
-      value: "clientCorrelationId_tenant_api"
+      value: "clientCorrelationId_batch_tenant_api"
     - name: redis_idempotency_apiList
       value: "/channel/transfer,/channel/collection,/channel/gsma/transaction,/channel/transactionRequest"
     - name: redis_host
