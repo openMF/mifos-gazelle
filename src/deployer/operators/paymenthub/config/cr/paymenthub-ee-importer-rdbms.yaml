@@ -9,7 +9,8 @@ spec:
   enabled: true
   waitForGatewayEnabled: true
   rbacEnabled: false
-  secretEnabled: true
+  # nothing reads the importer's secret since DATASOURCE_CORE_PASSWORD went (PHEE-462)
+  secretEnabled: false
   configMapEnabled: false
   ingressEnabled: false
   volMount:
