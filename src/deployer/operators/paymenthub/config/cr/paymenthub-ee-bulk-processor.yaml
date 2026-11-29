@@ -157,7 +157,9 @@ spec:
       value: "false"
     - name: CONFIG_COMPLETION_THRESHOLD_CHECK_ENABLE
       value: "true"
-    - name: CONFIG_COMPLETION_THRESHOLD_CHECK_COMPLETION_RATE
+    # config.completion-threshold-check.completion-threshold: the old name (..._COMPLETION_RATE) set nothing, and
+    # only seemed to work because 95 is the default (PHEE-547)
+    - name: CONFIG_COMPLETION_THRESHOLD_CHECK_COMPLETION_THRESHOLD
       value: "95"
     - name: DEDUPLICATION_ENABLED
       value: "true"
