@@ -191,5 +191,3 @@ spec:
     # context -- POST /channel/transfer 404s there ("No mapping for POST /channel/transfer").
     # 8443 plain HTTP is where the real business routes are mapped (confirmed: POST
     # /channel/transfer returns 500 there, i.e. reaches real handler logic, vs 404 on 8080).
-    - name: CHANNEL_HOSTNAME
-      value: "http://paymenthub-ee-connector-channel:8443"
