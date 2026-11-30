@@ -41,9 +41,11 @@ Scenarios:
 | # | Name | Tenant | GovStack |
 |---|------|--------|----------|
 | 1 | Mojaloop / Non-GovStack | greenbank | no |
-| 2 | Closedloop / Non-GovStack | redbank | no |
+| 2 | Closedloop / Non-GovStack (redbank pays its own customers, on-us) | redbank | no |
 | 3 | Mojaloop / GovStack | greenbank | yes |
-| 4 | Closedloop / GovStack | redbank | yes |
+| 4 | Closedloop / GovStack (on-us) | redbank | yes |
+
+`verify-govstack-rejections.py` checks the GovStack failure path: a payee the account mapper doesn't know is left out, counted as failed, and reported to the source. See [ON-US.md](ON-US.md).
 
 ### `src/utils/batch/list-tenants.py`
 Queries the `operationsmysql` pod and prints valid tenant names. Used internally by the other tools for tenant validation.

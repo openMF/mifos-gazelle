@@ -28,10 +28,12 @@ MIFOS_AUTH="mifos:password"
 
 usage() {
 cat <<EOF
-Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-v]
+Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn> | -A <payee_account_number>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-v]
  -c Path to config.ini file (default: ../config/config.ini) [optional]
  -p Payer MSISDN (default: auto-detect first client from payer tenant) [optional]
  -r Payee MSISDN (default: auto-detect first client from payee tenant) [optional]
+ -A Payee savings account number instead of an MSISDN (e.g. 000000004): the payee is
+    addressed by account number (ACCOUNT_ID), as the data loader registers it [optional]
  -t Platform-TenantId (default: greenbank) [optional]
  -d X-PayeeDFSP-ID (default: bluebank; for a closed-loop tenant such as redbank,
     the tenant itself: it pays only its own customers, on-us) [optional]
@@ -251,6 +253,7 @@ config_ini=""  # Will be set after parsing options
 
 payer_msisdn=""  # Will be auto-detected from greenbank tenant if not provided
 payee_msisdn=""  # Will be auto-detected from bluebank tenant if not provided
+payee_account=""  # -A: address the payee by account number (ACCOUNT_ID) instead
 tenant_id="greenbank"
 payee_dfsp_id=""
 # Closed-loop tenants pay only their own customers (GAZ-381): redbank's payee is at redbank.
@@ -258,11 +261,12 @@ CLOSED_LOOP_TENANTS="redbank"
 debug=false
 
 # Parse options
-while getopts ":c:p:r:t:d:vVh" opt; do
+while getopts ":c:p:r:A:t:d:vVh" opt; do
     case $opt in
         c) config_ini="$OPTARG" ;;
         p) payer_msisdn="$OPTARG" ;;
         r) payee_msisdn="$OPTARG" ;;
+        A) payee_account="$OPTARG" ;;
         t) tenant_id="$OPTARG" ;;
         d) payee_dfsp_id="$OPTARG" ;;
         v) VERIFY_PAYMENT=true ;;
@@ -335,7 +339,16 @@ if [[ -z "$payer_msisdn" ]]; then
 fi
 
 # Auto-detect payee MSISDN if not provided
-if [[ -z "$payee_msisdn" ]]; then
+if [[ -n "$payee_account" ]]; then
+    if [[ "$VERIFY_PAYMENT" == "true" ]]; then
+        echo -e "${RED}Error: -v finds accounts by MSISDN; it can't be used with -A${RESET}" >&2
+        exit 1
+    fi
+    if [[ -n "$payee_msisdn" ]]; then
+        echo -e "${RED}Error: give either -r <payee_msisdn> or -A <payee_account_number>, not both${RESET}" >&2
+        exit 1
+    fi
+elif [[ -z "$payee_msisdn" ]]; then
     echo "🔍 Auto-detecting payee MSISDN from tenant: $payee_dfsp_id..."
     set +e
     payee_msisdn=$(get_first_client_msisdn "$payee_dfsp_id" "payee" "$payer_msisdn")
@@ -368,13 +381,23 @@ if [[ "$payee_dfsp_id" != "$tenant_id" ]]; then
     payee_tenant="$payee_dfsp_id"
 fi
 
-set +e  # Temporarily disable exit on error
-payee_name=$(lookup_client_name "$payee_msisdn" "$payee_tenant" "payee")
-payee_lookup_status=$?
-set -e  # Re-enable exit on error
-if [[ $payee_lookup_status -ne 0 ]]; then
-    echo -e "${RED}Error: Unable to find payee with MSISDN $payee_msisdn in tenant $payee_tenant${RESET}" >&2
-    exit 1
+payee_id_type="MSISDN"
+payee_identifier="$payee_msisdn"
+if [[ -n "$payee_account" ]]; then
+    # addressed by account number: the payer bank's lookup resolves it (ACCOUNT_ID interop identifier)
+    payee_id_type="ACCOUNT_ID"
+    payee_identifier="$payee_account"
+    payee_msisdn="account $payee_account"
+    payee_name="(payee by account number)"
+else
+    set +e  # Temporarily disable exit on error
+    payee_name=$(lookup_client_name "$payee_msisdn" "$payee_tenant" "payee")
+    payee_lookup_status=$?
+    set -e  # Re-enable exit on error
+    if [[ $payee_lookup_status -ne 0 ]]; then
+        echo -e "${RED}Error: Unable to find payee with MSISDN $payee_msisdn in tenant $payee_tenant${RESET}" >&2
+        exit 1
+    fi
 fi
 
 # Display payment details
@@ -417,8 +440,8 @@ json_payload=$(cat <<EOF
     },
     "payee": {
         "partyIdInfo": {
-            "partyIdType": "MSISDN",
-            "partyIdentifier": "$payee_msisdn"
+            "partyIdType": "$payee_id_type",
+            "partyIdentifier": "$payee_identifier"
         }
     },
     "amount": {
