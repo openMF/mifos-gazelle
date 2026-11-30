@@ -167,13 +167,15 @@ function get_savings_account_id() {
     local msisdn="$1"
     local tenant="$2"
     
-    # Get Client ID first
+    # Get Client ID first. Fineract has no phoneNumber filter: the old ?phoneNumber= returned every
+    # client, and the first one was taken, so -v checked the bank's first client, not the payee.
     local client_response
     client_response=$(curl -sk -u "$MIFOS_AUTH" -H "Fineract-Platform-TenantId: $tenant" \
-        "$MIFOS_CORE_API/clients?phoneNumber=$msisdn")
-    
+        "$MIFOS_CORE_API/clients?limit=1000")
+
     local client_id
-    client_id=$(echo "$client_response" | jq -r '.pageItems[0].id // empty')
+    client_id=$(echo "$client_response" | jq -r --arg m "$msisdn" \
+        'first(.pageItems[] | select(.mobileNo == $m) | .id) // empty')
 
     if [[ -z "$client_id" ]]; then
         return 1
