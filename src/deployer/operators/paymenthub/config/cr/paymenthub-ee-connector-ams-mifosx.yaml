@@ -89,7 +89,9 @@ spec:
       value: ""
     # The Fineract tenants ams posts to. The jar's application-bb.yml lists greenbank and
     # bluebank only; redbank posts on-us payments (GAZ-381), so all three are set here
-    # (a list comes whole from one source, so the two existing ones are repeated).
+    # (a list comes whole from one source, so the two existing ones are repeated). The time
+    # zone is the tenant's in Fineract (config/mifos-tenant-config.csv): on-us transfers are
+    # dated in it.
     - name: AMS_LOCAL_TENANTS_0_NAME
       value: "greenbank"
     - name: AMS_LOCAL_TENANTS_0_USER
@@ -106,6 +108,8 @@ spec:
       value: "basic"
     - name: AMS_LOCAL_TENANTS_0_FSPID
       value: "payerfsp"
+    - name: AMS_LOCAL_TENANTS_0_TIMEZONE
+      value: "Australia/Adelaide"
     - name: AMS_LOCAL_TENANTS_1_NAME
       value: "bluebank"
     - name: AMS_LOCAL_TENANTS_1_USER
@@ -122,6 +126,8 @@ spec:
       value: "basic"
     - name: AMS_LOCAL_TENANTS_1_FSPID
       value: "payerfsp"
+    - name: AMS_LOCAL_TENANTS_1_TIMEZONE
+      value: "Australia/Adelaide"
     - name: AMS_LOCAL_TENANTS_2_NAME
       value: "redbank"
     - name: AMS_LOCAL_TENANTS_2_USER
@@ -138,6 +144,8 @@ spec:
       value: "basic"
     - name: AMS_LOCAL_TENANTS_2_FSPID
       value: "payerfsp"
+    - name: AMS_LOCAL_TENANTS_2_TIMEZONE
+      value: "Australia/Adelaide"
     # redbank is the closed-loop bank: it pays only its own customers, never through the switch.
     - name: AMS_LOCAL_TENANTS_2_CLOSEDLOOP
       value: "true"
