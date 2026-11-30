@@ -31,10 +31,10 @@ A payee can be addressed by:
 - **account number:** the Fineract savings account number, e.g. `000000004`. The data loader registers both as Fineract interop identifiers.
 
 ```bash
-src/utils/make-payment.sh -t redbank                  # pays a redbank customer, on-us
-src/utils/make-payment.sh -t greenbank                # pays a bluebank customer, through Mojaloop
-src/utils/make-payment.sh -t redbank -A 000000004     # pays redbank's account 000000004, on-us
-src/utils/make-payment.sh -t redbank -d bluebank      # refused: redbank is closed-loop
+src/utils/make-payment.sh -t redbank -a 5                  # pays a redbank customer, on-us
+src/utils/make-payment.sh -t greenbank -a 5 -v             # pays a bluebank customer through Mojaloop, checks both accounts
+src/utils/make-payment.sh -t redbank -A 000000004 -a 5     # pays redbank's account 000000004, on-us
+src/utils/make-payment.sh -t redbank -d bluebank -a 5      # accepted, then refused: redbank is closed-loop
 ```
 
 ## Batches

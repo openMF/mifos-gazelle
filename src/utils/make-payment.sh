@@ -28,7 +28,7 @@ MIFOS_AUTH="mifos:password"
 
 usage() {
 cat <<EOF
-Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn> | -A <payee_account_number>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-v]
+Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn> | -A <payee_account_number>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-a <amount>] [-v]
  -c Path to config.ini file (default: ../config/config.ini) [optional]
  -p Payer MSISDN (default: auto-detect first client from payer tenant) [optional]
  -r Payee MSISDN (default: auto-detect first client from payee tenant) [optional]
@@ -37,6 +37,7 @@ Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn> | -A <payee_
  -t Platform-TenantId (default: greenbank) [optional]
  -d X-PayeeDFSP-ID (default: bluebank; for a closed-loop tenant such as redbank,
     the tenant itself: it pays only its own customers, on-us) [optional]
+ -a Amount, 0-500 (default: asked for, or read from standard input) [optional]
  -v Enable post-payment verification against Mifos X [optional]
  -V Enable debug/verbose mode [optional]
  -h Show this help message
@@ -254,6 +255,7 @@ config_ini=""  # Will be set after parsing options
 payer_msisdn=""  # Will be auto-detected from greenbank tenant if not provided
 payee_msisdn=""  # Will be auto-detected from bluebank tenant if not provided
 payee_account=""  # -A: address the payee by account number (ACCOUNT_ID) instead
+amount=""        # -a: the amount; asked for when not given
 tenant_id="greenbank"
 payee_dfsp_id=""
 # Closed-loop tenants pay only their own customers (GAZ-381): redbank's payee is at redbank.
@@ -261,7 +263,7 @@ CLOSED_LOOP_TENANTS="redbank"
 debug=false
 
 # Parse options
-while getopts ":c:p:r:A:t:d:vVh" opt; do
+while getopts ":c:p:r:A:t:d:a:vVh" opt; do
     case $opt in
         c) config_ini="$OPTARG" ;;
         p) payer_msisdn="$OPTARG" ;;
@@ -269,6 +271,7 @@ while getopts ":c:p:r:A:t:d:vVh" opt; do
         A) payee_account="$OPTARG" ;;
         t) tenant_id="$OPTARG" ;;
         d) payee_dfsp_id="$OPTARG" ;;
+        a) amount="$OPTARG" ;;
         v) VERIFY_PAYMENT=true ;;
         V) debug=true ;;
         h) usage; exit 0 ;;
@@ -408,15 +411,23 @@ echo -e "${YELLOW}Tenant ID:${RESET} $tenant_id"
 echo -e "${YELLOW}Payee DFSP ID:${RESET} $payee_dfsp_id"
 echo ""
 
-# Prompt for amount with validation
-while true; do
-    read -rp "Enter amount to transfer (0–500): " amount
-    if [[ "$amount" =~ ^[0-9]+$ ]] && (( amount >= 0 && amount <= 500 )); then
-        break
-    else
-        echo "❌ Invalid amount. Please enter a number between 0 and 500."
+# The amount: -a, or asked for (or piped in). With no input left, say so: read failing used to end the script
+# silently.
+valid_amount() { [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 0 && $1 <= 500 )); }
+if [[ -n "$amount" ]]; then
+    if ! valid_amount "$amount"; then
+        echo "❌ Invalid amount '$amount'. Give a whole number between 0 and 500." >&2
+        exit 1
     fi
-done
+else
+    while true; do
+        read -rp "Enter amount to transfer (0–500): " amount || { echo; echo "❌ No amount given: type one, pipe one in, or use -a <amount>." >&2; exit 1; }
+        if valid_amount "$amount"; then
+            break
+        fi
+        echo "❌ Invalid amount. Please enter a number between 0 and 500."
+    done
+fi
 
 # Display final confirmation
 echo ""
@@ -501,7 +512,7 @@ http_code=$(echo "$response" | tail -n1)
 
 # Check status and print result
 if [[ "$http_code" == "200" ]]; then
-    echo -e "✅ ${GREEN}Transfer successful (HTTP $http_code)${RESET}"
+    echo -e "✅ ${GREEN}Transfer accepted (HTTP $http_code)${RESET}"
     echo -e "     Response: $http_body"
     echo ""
     if [[ "$VERIFY_PAYMENT" == "true" ]]; then
@@ -519,8 +530,16 @@ if [[ "$http_code" == "200" ]]; then
     fi
 
     echo ""
-    echo -e "${GREEN}=== Payment Process Completed ===${RESET}"
-    echo -e "${GREEN}✓ \$${amount} USD transferred from $payer_name to $payee_name${RESET}"
+    if [[ "$VERIFY_PAYMENT" == "true" ]]; then
+        echo -e "${GREEN}=== Payment Process Completed ===${RESET}"
+        echo -e "${GREEN}✓ \$${amount} USD transferred from $payer_name to $payee_name${RESET}"
+    else
+        # HTTP 200 means the payment was accepted, not that it was paid: it is processed afterwards, and can still be
+        # refused (a closed-loop bank paying another bank's customer, for one)
+        echo -e "${GREEN}=== Payment Submitted ===${RESET}"
+        echo -e "✓ \$${amount} USD from $payer_name to $payee_name accepted for processing."
+        echo -e "  Its outcome is in the Ops UI (transaction $(echo "$http_body" | jq -r '.transactionId // empty' 2>/dev/null)); -v checks both accounts."
+    fi
 else
     echo -e "❌ ${RED}Transfer failed (HTTP $http_code)${RESET}"
     echo -e "${RED}Response:${RESET} $http_body"
