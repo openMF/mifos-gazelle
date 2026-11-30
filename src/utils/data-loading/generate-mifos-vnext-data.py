@@ -243,6 +243,30 @@ def ensure_gl_accounts(headers):
         role_to_id[role] = acct_id
     return role_to_id
 
+LIABILITY_TRANSFER_ACTIVITY = 200      # Fineract financial activity "Liability Transfer"
+TRANSFERS_IN_SUSPENSE_GL = "220000"
+
+
+def ensure_liability_transfer_mapping(headers):
+    """Maps Fineract's "Liability Transfer" financial activity to the Transfers In
+    Suspense GL account. Fineract refuses an account transfer between two savings
+    accounts without it ("Financial Activity account ... Id 200 does not exist"), and
+    on-us payments are account transfers (GAZ-381). Idempotent."""
+    url = f"{API_BASE_URL}/financialactivityaccounts"
+    for mapping in make_api_request("GET", url, headers) or []:
+        if (mapping.get("financialActivityData") or {}).get("id") == LIABILITY_TRANSFER_ACTIVITY:
+            return True
+    gl = {a.get("glCode"): a.get("id") for a in make_api_request("GET", f"{API_BASE_URL}/glaccounts", headers) or []}
+    gl_id = gl.get(TRANSFERS_IN_SUSPENSE_GL)
+    if gl_id is None:
+        print(f"ERROR: GL account {TRANSFERS_IN_SUSPENSE_GL} missing; account transfers won't post", file=sys.stderr)
+        return False
+    resp = make_api_request("POST", url, headers,
+                            json_data={"financialActivityId": LIABILITY_TRANSFER_ACTIVITY, "glAccountId": gl_id})
+    print(f"Liability Transfer mapped to GL {TRANSFERS_IN_SUSPENSE_GL}: {resp}", file=sys.stderr)
+    return resp is not None
+
+
 def create_savings_product(headers, product_name):
     print(f"Finding/creating product '{PRODUCT_SHORTNAME}' for {product_name}...", file=sys.stderr)
     pid = get_product_id_by_shortname(headers, PRODUCT_SHORTNAME)
@@ -808,6 +832,8 @@ if __name__ == "__main__":
         print(f"\n=== Tenant: {tenant_id} ===", file=sys.stderr)
         HEADERS["Fineract-Platform-TenantId"] = tenant_id
         product_name = f"{tenant_id}-savings"
+        if ENABLE_ACCOUNTING and ensure_gl_accounts(HEADERS):
+            ensure_liability_transfer_mapping(HEADERS)
 
         # If the tenant already has clients, re-register them and skip creation.
         # This makes CREATE mode idempotent per-tenant, so re-running after a
