@@ -56,6 +56,8 @@ deploy_ph(){
     "sandbox-secret" \
     "ops.$GAZELLE_DOMAIN,ops-bk.$GAZELLE_DOMAIN,api.$GAZELLE_DOMAIN,*.$GAZELLE_DOMAIN,localhost,paymenthub-ee-connector-channel,paymenthub-ee-connector-channel.$PH_NAMESPACE.svc.cluster.local"
 
+  create_ams_fineract_secret
+
   # Step 3 — operator reconciles app component Deployments, Services, Ingresses
   deploy_ph_operator || { log_failed "PaymentHub operator deployment failed"; return 1; }
 
@@ -146,6 +148,20 @@ cleanup_phee_cluster_rbac() {
 #              Redis, MinIO, Kafka) into the paymenthub namespace via Helm.
 #              App-layer components are disabled in values — operator owns them.
 #------------------------------------------------------------------------------
+# Function: create_ams_fineract_secret
+# Description: The Fineract credentials connector-ams-mifosx uses for every tenant
+#   (GAZ-381: redbank posts to Fineract for on-us payments, so ams has to know all three
+#   tenants). Same defaults as mifosx.sh; FINERACT_USERNAME / FINERACT_PASSWORD override.
+create_ams_fineract_secret() {
+  log_step "Creating the connector-ams-mifosx Fineract secret"
+  kubectl create secret generic paymenthub-ee-connector-ams-mifosx-fineract -n "$PH_NAMESPACE" \
+    --from-literal=username="${FINERACT_USERNAME:-mifos}" \
+    --from-literal=password="${FINERACT_PASSWORD:-password}" \
+    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+    || { log_failed "kubectl apply secret paymenthub-ee-connector-ams-mifosx-fineract"; return 1; }
+  log_ok
+}
+
 deploy_ph_infra_helm() {
   local pheeInfraChartPath="$RUN_DIR/src/deployer/helm/paymenthub-infra"
 
