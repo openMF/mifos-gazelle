@@ -33,7 +33,8 @@ Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn>] [-t <tenant
  -p Payer MSISDN (default: auto-detect first client from payer tenant) [optional]
  -r Payee MSISDN (default: auto-detect first client from payee tenant) [optional]
  -t Platform-TenantId (default: greenbank) [optional]
- -d X-PayeeDFSP-ID (default: bluebank) [optional]
+ -d X-PayeeDFSP-ID (default: bluebank; for a closed-loop tenant such as redbank,
+    the tenant itself: it pays only its own customers, on-us) [optional]
  -v Enable post-payment verification against Mifos X [optional]
  -V Enable debug/verbose mode [optional]
  -h Show this help message
@@ -120,16 +121,18 @@ lookup_client_name() {
     fi
 }
 
-# Function to get first client MSISDN from tenant
+# Function to get first client MSISDN from tenant (other than an excluded one: an on-us
+# payment's payee is at the payer's bank, and mustn't be the payer)
 get_first_client_msisdn() {
     local tenant="$1"
     local client_type="$2"  # "payer" or "payee" for logging
+    local exclude="${3:-}"
 
     echo "🔍 Querying first $client_type client in tenant: $tenant..." >&2
 
     local response
     response=$(curl -sk -u "$MIFOS_AUTH" -H "Fineract-Platform-TenantId: $tenant" \
-        "$MIFOS_CORE_API/clients?limit=1&orderBy=id&sortOrder=ASC" 2>/dev/null || echo "")
+        "$MIFOS_CORE_API/clients?limit=20&orderBy=id&sortOrder=ASC" 2>/dev/null || echo "")
 
     if [[ "$debug" == true ]]; then
         echo -e "${BLUE}DEBUG - First client API response:${RESET}" >&2
@@ -144,7 +147,8 @@ get_first_client_msisdn() {
 
     # Extract mobile number from first client in pageItems
     local msisdn
-    msisdn=$(echo "$response" | grep -o '"mobileNo":"[^"]*"' | head -n1 | sed 's/"mobileNo":"\([^"]*\)"/\1/')
+    msisdn=$(echo "$response" | grep -o '"mobileNo":"[^"]*"' | sed 's/"mobileNo":"\([^"]*\)"/\1/' \
+        | grep -vxF -- "${exclude:-__none__}" | head -n1)
 
     if [[ -n "$msisdn" ]] && [[ "$msisdn" != "null" ]]; then
         echo "$msisdn"
@@ -248,7 +252,9 @@ config_ini=""  # Will be set after parsing options
 payer_msisdn=""  # Will be auto-detected from greenbank tenant if not provided
 payee_msisdn=""  # Will be auto-detected from bluebank tenant if not provided
 tenant_id="greenbank"
-payee_dfsp_id="bluebank"
+payee_dfsp_id=""
+# Closed-loop tenants pay only their own customers (GAZ-381): redbank's payee is at redbank.
+CLOSED_LOOP_TENANTS="redbank"
 debug=false
 
 # Parse options
@@ -266,6 +272,14 @@ while getopts ":c:p:r:t:d:vVh" opt; do
         :) echo "Option -$OPTARG requires an argument." >&2; usage; exit 1 ;;
     esac
 done
+
+if [[ -z "$payee_dfsp_id" ]]; then
+    if [[ " $CLOSED_LOOP_TENANTS " == *" $tenant_id "* ]]; then
+        payee_dfsp_id="$tenant_id"
+    else
+        payee_dfsp_id="bluebank"
+    fi
+fi
 
 # Set config file to default if not provided
 if [[ -z "$config_ini" ]]; then
@@ -324,7 +338,7 @@ fi
 if [[ -z "$payee_msisdn" ]]; then
     echo "🔍 Auto-detecting payee MSISDN from tenant: $payee_dfsp_id..."
     set +e
-    payee_msisdn=$(get_first_client_msisdn "$payee_dfsp_id" "payee")
+    payee_msisdn=$(get_first_client_msisdn "$payee_dfsp_id" "payee" "$payer_msisdn")
     detection_status=$?
     set -e
     if [[ $detection_status -ne 0 ]] || [[ -z "$payee_msisdn" ]]; then
