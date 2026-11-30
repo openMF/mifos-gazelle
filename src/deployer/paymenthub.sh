@@ -61,6 +61,8 @@ deploy_ph(){
   # Step 3 — operator reconciles app component Deployments, Services, Ingresses
   deploy_ph_operator || { log_failed "PaymentHub operator deployment failed"; return 1; }
 
+  deploy_source_bb_stand_in
+
   # Step 4 — wait for all CRs to reach ready (operator has created K8s resources)
   wait_for_phee_crs_ready
 
@@ -148,6 +150,20 @@ cleanup_phee_cluster_rbac() {
 #              Redis, MinIO, Kafka) into the paymenthub namespace via Helm.
 #              App-layer components are disabled in values — operator owns them.
 #------------------------------------------------------------------------------
+# Function: deploy_source_bb_stand_in
+# Description: Gazelle's source-BB stand-in (GAZ-381): receives batch status pushes
+#   (bulk-processor's X-CallbackURL callback) for the test scripts, in place of
+#   mock-payment-schema's receiver. A single Java file run on eclipse-temurin:21.
+deploy_source_bb_stand_in() {
+  local dir="$RUN_DIR/src/deployer/manifests/source-bb"
+  log_step "Deploying the source-BB stand-in"
+  kubectl create configmap gazelle-source-bb-code -n "$PH_NAMESPACE" --from-file="$dir/SourceBbStandIn.java" \
+    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+    && kubectl apply -n "$PH_NAMESPACE" -f "$dir/source-bb-stand-in.yaml" > /dev/null \
+    || { log_failed "deploying the source-BB stand-in"; return 1; }
+  log_ok
+}
+
 # Function: create_ams_fineract_secret
 # Description: The Fineract credentials connector-ams-mifosx uses for every tenant
 #   (GAZ-381: redbank posts to Fineract for on-us payments, so ams has to know all three
