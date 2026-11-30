@@ -390,11 +390,30 @@ def ensure_office(headers, name, opening_date_str):
     return office_id
 
 
+def register_account_number(headers, account_id):
+    """Registers the savings account's number as a Fineract interop identifier of type ACCOUNT_ID,
+    so a payee can be addressed by account number as well as by MSISDN: the payer bank's own
+    payee lookup (on-us, PHEE-488) and connector-ams-mifosx find it. Idempotent: Fineract answers
+    an identifier that already exists with 403, which counts as done."""
+    savings = make_api_request("GET", f"{SAVINGS_API_URL}/{account_id}", headers) or {}
+    account_no, external_id = savings.get("accountNo"), savings.get("externalId")
+    if not account_no or not external_id:
+        print(f"  No account number or external ID for savings {account_id}: not registered by account number", file=sys.stderr)
+        return False
+    resp = requests.post(f"{API_BASE_URL}/interoperation/parties/ACCOUNT_ID/{account_no}", headers=headers,
+                         json={"accountId": external_id}, verify=False, timeout=30)
+    if resp.ok or (resp.status_code == 403 and "already exists" in resp.text):
+        return True
+    print(f"✗ Account number {account_no} not registered: HTTP {resp.status_code} {resp.text[:200]}", file=sys.stderr)
+    return False
+
+
 def register_client(headers, tenant_id, mobile, account_id):
     """Registers a client with the switch and as a beneficiary, per the on-us demo rules:
     closed-loop tenants stay out of the Mojaloop switch, and each bank's customers are
     registered under the payer institutions in BENEFICIARY_REGISTRARS. Returns how many
     beneficiary registrations succeeded."""
+    register_account_number(headers, account_id)
     if tenant_id in CLOSED_LOOP_TENANTS:
         print(f"  {tenant_id} is closed-loop: not registered with the switch", file=sys.stderr)
     else:
