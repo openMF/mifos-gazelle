@@ -28,23 +28,34 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 _deterministic_mode = True          # default: deterministic
 TENANTS = {
     "bluebank": 12,
-    "greenbank": 3,
-    "redbank": 1
+    "greenbank": 6,
+    "redbank": 4
 }
+# The first greenbank and redbank numbers are the demo payers; the rest are their own
+# customers, paid on-us (GAZ-381).
 DEMO_MSISDNS = {
-    "greenbank": ["0413356886", "0413356887", "0413356888"],
+    "greenbank": ["0413356886", "0413356887", "0413356888",
+                  "0413356889", "0413356890", "0413356891"],
     "bluebank":  ["0495822412", "0424942603", "0445271476",
                   "0450258089", "0498660918", "0472794194",
                   "0495100001", "0495100002", "0495100003",
                   "0495100004", "0495100005", "0495100006"],
-    "redbank":   ["0423810475"],
+    "redbank":   ["0423810475", "0423810476", "0423810477", "0423810478"],
 }
-# Only register payee tenants with identity-account-mapper (beneficiaries)
-# Payer tenants (greenbank, redbank) don't need identity-account-mapper registration
-IDENTITY_MAPPER_TENANTS = {"bluebank"}
-# Payer/government institutions that register beneficiaries for G2P programs
-# Beneficiaries will be registered under ALL of these institutions
-REGISTERING_INSTITUTIONS = ["greenbank", "redbank"]
+# On-us demo (GAZ-381). redbank is the closed-loop bank: it pays only its own customers,
+# inside its own Fineract, so it isn't registered with the Mojaloop switch.
+CLOSED_LOOP_TENANTS = {"redbank"}
+# Which payer institutions register each bank's customers as G2P beneficiaries in
+# identity-account-mapper. greenbank pays its own customers (on-us) and bluebank's
+# (off-us, through Mojaloop); redbank pays only its own.
+BENEFICIARY_REGISTRARS = {
+    "greenbank": ["greenbank"],
+    "bluebank": ["greenbank"],
+    "redbank": ["redbank"],
+}
+# A second branch (Fineract office) per tenant, and how many of the tenant's last
+# clients are opened there: on-us payments between branches of one bank.
+SECOND_BRANCH = {"redbank": ("Redbank North Branch", 2)}
 FIRST_NAMES = [
     "Alice", "Bob", "Charlie", "Diana", "Ethan",
     "Fiona", "George", "Hannah", "Isaac", "Julia",
@@ -332,6 +343,45 @@ def get_savings_accounts_for_client(headers, client_id):
 
     return None
 
+def get_savings_account_no(headers, account_id):
+    """The savings account's number (Fineract accountNo): the bank-facing number the
+    beneficiary record carries as its financial address (GovStack spec §7.1.1:
+    "Destination Account Number"). Falls back to the internal id if it can't be read."""
+    data = make_api_request("GET", f"{SAVINGS_API_URL}/{account_id}", headers)
+    return (data or {}).get("accountNo") or str(account_id)
+
+
+def ensure_office(headers, name, opening_date_str):
+    """The id of the office (branch) with this name, created under the head office if
+    it doesn't exist yet."""
+    for office in make_api_request("GET", f"{API_BASE_URL}/offices", headers) or []:
+        if office.get("name") == name:
+            return office.get("id")
+    payload = {"name": name, "parentId": 1, "openingDate": opening_date_str,
+               "dateFormat": PAYLOAD_DATE_FORMAT_LITERAL, "locale": LOCALE}
+    resp = make_api_request("POST", f"{API_BASE_URL}/offices", headers, json_data=payload)
+    office_id = (resp or {}).get("officeId") or (resp or {}).get("resourceId")
+    print(f"Office '{name}' created: {office_id}", file=sys.stderr)
+    return office_id
+
+
+def register_client(headers, tenant_id, mobile, account_id):
+    """Registers a client with the switch and as a beneficiary, per the on-us demo rules:
+    closed-loop tenants stay out of the Mojaloop switch, and each bank's customers are
+    registered under the payer institutions in BENEFICIARY_REGISTRARS. Returns how many
+    beneficiary registrations succeeded."""
+    if tenant_id in CLOSED_LOOP_TENANTS:
+        print(f"  {tenant_id} is closed-loop: not registered with the switch", file=sys.stderr)
+    else:
+        register_client_with_vnext(headers, tenant_id, mobile)
+    registrars = BENEFICIARY_REGISTRARS.get(tenant_id, [])
+    if not registrars:
+        return 0
+    account_no = get_savings_account_no(headers, account_id)
+    return sum(1 for payer in registrars
+               if register_beneficiary_with_identity_mapper(tenant_id, mobile, account_no, payer))
+
+
 def fetch_all_clients_from_mifos(tenants):
     """Fetch all clients with their savings accounts from Mifos."""
     all_clients = []
@@ -363,14 +413,16 @@ def fetch_all_clients_from_mifos(tenants):
 # ----------------------------------------------------------------------
 # Client creation
 # ----------------------------------------------------------------------
-def create_client(headers, locale, tenant_id, mobile_number, submitted_date_str=None):
+def create_client(headers, locale, tenant_id, mobile_number, submitted_date_str=None, office_id=1):
     count = tenant_client_counter.get(tenant_id, 0)
     tenant_client_counter[tenant_id] = count + 1
 
     # Name generation – deterministic when _deterministic_mode=True
     global _deterministic_mode
     if _deterministic_mode:
-        seed_str = f"{tenant_id}-{count}"
+        # Seeded by the number, not a per-run counter: a later run that adds clients
+        # (re-registering the existing ones) would otherwise repeat the first names.
+        seed_str = f"{tenant_id}-{mobile_number}"
         seed = int(hashlib.sha256(seed_str.encode()).hexdigest(), 16) % (10 ** 8)
         rng = random.Random(seed)
         # Use deterministic indices based on seed to ensure unique names
@@ -390,7 +442,7 @@ def create_client(headers, locale, tenant_id, mobile_number, submitted_date_str=
     print(f"Creating client {full_name} ({mobile_number}) for {tenant_id}", file=sys.stderr)
 
     payload = {
-        "officeId": 1,
+        "officeId": office_id,
         "legalFormId": 1,
         "firstname": firstname,
         "lastname": lastname,
@@ -569,7 +621,7 @@ def register_beneficiary_with_identity_mapper(tenant_id, mobile_number, account_
 
     beneficiary = {
         "payeeIdentity": mobile_number,
-        "paymentModality": "00",  # ACCOUNT_ID (01 is MSISDN)
+        "paymentModality": "00",  # 00 = bank account (GovStack spec §7.1.1)
         "financialAddress": str(account_id),
         "bankingInstitutionCode": tenant_id  # Payee FSP
     }
@@ -599,7 +651,18 @@ def register_beneficiary_with_identity_mapper(tenant_id, mobile_number, account_
             if 'responseCode' in resp_json:
                 print(f"✓ Registered {mobile_number} → account {account_id} @ {tenant_id} (payer: {registering_institution})", file=sys.stderr)
                 return True
-        except:
+            # Newer account-mapper answers with the registration result itself
+            # (numberFailedCases / failedCases); its callback to the dummy URL above fails,
+            # so the HTTP status can be 5xx although the record was stored.
+            if 'numberFailedCases' in resp_json:
+                reasons = [c.get('failureReason', '') for c in resp_json.get('failedCases') or []]
+                if resp_json.get('numberFailedCases') == 0:
+                    print(f"✓ Registered {mobile_number} → account {account_id} @ {tenant_id} (payer: {registering_institution})", file=sys.stderr)
+                    return True
+                if reasons and all('already registered' in r.lower() for r in reasons):
+                    print(f"✓ Already registered {mobile_number} @ {tenant_id} (payer: {registering_institution})", file=sys.stderr)
+                    return True
+        except ValueError:
             pass
 
         # If 2xx status, consider it success
@@ -684,32 +747,18 @@ if __name__ == "__main__":
 
         # Register clients with identity-account-mapper (payees only) and vNext (all)
         print("\nRegistering clients with identity-account-mapper and vNext...", file=sys.stderr)
-        print(f"  Identity-mapper payee tenants: {', '.join(IDENTITY_MAPPER_TENANTS)}", file=sys.stderr)
-        print(f"  Registering under payers: {', '.join(REGISTERING_INSTITUTIONS)}", file=sys.stderr)
+        print(f"  Beneficiary registrars: {BENEFICIARY_REGISTRARS}", file=sys.stderr)
+        print(f"  Closed-loop (no switch): {', '.join(sorted(CLOSED_LOOP_TENANTS))}", file=sys.stderr)
         mapper_success_count = 0
-        vnext_success_count = 0
         for client in all_clients:
-            # Register with identity-account-mapper (only for payee tenants)
-            # Register under ALL payer institutions (greenbank, redbank)
-            if client['tenant'] in IDENTITY_MAPPER_TENANTS:
-                for payer in REGISTERING_INSTITUTIONS:
-                    if register_beneficiary_with_identity_mapper(client['tenant'], client['mobile'], client['account_id'], payer):
-                        mapper_success_count += 1
-            else:
-                print(f"  Skipping identity-mapper for payer tenant: {client['tenant']} ({client['mobile']})", file=sys.stderr)
-
-            # Register with vNext oracle (all tenants need this for party lookup)
             tenant_headers = HEADERS.copy()
             tenant_headers["Fineract-Platform-TenantId"] = client['tenant']
-            if register_client_with_vnext(tenant_headers, client['tenant'], client['mobile']):
-                vnext_success_count += 1
-
+            mapper_success_count += register_client(tenant_headers, client['tenant'], client['mobile'], client['account_id'])
             # Add to created_clients for CSV generation
             created_clients.append(client)
 
-        payee_count = sum(1 for c in all_clients if c['tenant'] in IDENTITY_MAPPER_TENANTS)
-        print(f"\nRegistered {mapper_success_count}/{payee_count} payee clients with identity-account-mapper", file=sys.stderr)
-        print(f"Registered {vnext_success_count}/{len(all_clients)} clients with vNext oracle", file=sys.stderr)
+        expected = sum(len(BENEFICIARY_REGISTRARS.get(c['tenant'], [])) for c in all_clients)
+        print(f"\nRegistered {mapper_success_count}/{expected} beneficiary records with identity-account-mapper", file=sys.stderr)
 
         print("\n✓ Regeneration complete!", file=sys.stderr)
         sys.exit(0)
@@ -772,12 +821,7 @@ if __name__ == "__main__":
                 if not acct_id:
                     print(f"  Skipping {client['name']} - no savings account", file=sys.stderr)
                     continue
-                register_client_with_vnext(HEADERS, tenant_id, client['mobile'])
-                if tenant_id in IDENTITY_MAPPER_TENANTS:
-                    for payer in REGISTERING_INSTITUTIONS:
-                        register_beneficiary_with_identity_mapper(tenant_id, client['mobile'], acct_id, payer)
-                else:
-                    print(f"  Skipping identity-mapper for payer tenant {tenant_id}", file=sys.stderr)
+                register_client(HEADERS, tenant_id, client['mobile'], acct_id)
                 created_clients.append({
                     'tenant': tenant_id,
                     'mobile': client['mobile'],
@@ -811,10 +855,7 @@ if __name__ == "__main__":
                         acct_id = get_savings_accounts_for_client(HEADERS, client['client_id'])
                         if not acct_id:
                             continue
-                        register_client_with_vnext(HEADERS, tenant_id, client['mobile'])
-                        if tenant_id in IDENTITY_MAPPER_TENANTS:
-                            for payer in REGISTERING_INSTITUTIONS:
-                                register_beneficiary_with_identity_mapper(tenant_id, client['mobile'], acct_id, payer)
+                        register_client(HEADERS, tenant_id, client['mobile'], acct_id)
                         created_clients.append({
                             'tenant': tenant_id,
                             'mobile': client['mobile'],
@@ -856,13 +897,7 @@ if __name__ == "__main__":
                     print(f"Using existing account {acct_id}", file=sys.stderr)
 
                     # Re-register with vNext and identity-account-mapper (idempotent)
-                    register_client_with_vnext(HEADERS, tenant_id, mobile)
-
-                    if tenant_id in IDENTITY_MAPPER_TENANTS:
-                        for payer in REGISTERING_INSTITUTIONS:
-                            register_beneficiary_with_identity_mapper(tenant_id, mobile, acct_id, payer)
-                    else:
-                        print(f"Skipping identity-mapper for payer tenant {tenant_id}", file=sys.stderr)
+                    register_client(HEADERS, tenant_id, mobile, acct_id)
 
                     created_clients.append({
                         'tenant': tenant_id,
@@ -876,8 +911,14 @@ if __name__ == "__main__":
                     print(f"--- Re-registered existing client {i} ---", file=sys.stderr)
                     continue
 
-                # Create new client (back-dated so it can hold historical txns)
-                client_id, mobile, name = create_client(HEADERS, LOCALE, tenant_id, mobile, opening_date_str)
+                # Create new client (back-dated so it can hold historical txns). A tenant's
+                # last clients go in its second branch, if it has one (SECOND_BRANCH).
+                office_id = 1
+                if tenant_id in SECOND_BRANCH:
+                    branch_name, in_branch = SECOND_BRANCH[tenant_id]
+                    if i > num_clients - in_branch:
+                        office_id = ensure_office(HEADERS, branch_name, opening_date_str) or 1
+                client_id, mobile, name = create_client(HEADERS, LOCALE, tenant_id, mobile, opening_date_str, office_id)
                 if not client_id:
                     continue
 
@@ -900,16 +941,10 @@ if __name__ == "__main__":
                 if not generate_transaction_history(API_BASE_URL, HEADERS, acct_id, opening_dt, txn_seed):
                     continue
 
-                # interop & vNext
+                # interop identifier in Fineract (the payer bank's own payee lookup uses it),
+                # then the switch and identity-account-mapper
                 register_interop_party(HEADERS, client_id, ext_id, mobile)
-                register_client_with_vnext(HEADERS, tenant_id, mobile)
-
-                # identity-account-mapper (only for payee tenants)
-                if tenant_id in IDENTITY_MAPPER_TENANTS:
-                    for payer in REGISTERING_INSTITUTIONS:
-                        register_beneficiary_with_identity_mapper(tenant_id, mobile, acct_id, payer)
-                else:
-                    print(f"Skipping identity-mapper for payer tenant {tenant_id}", file=sys.stderr)
+                register_client(HEADERS, tenant_id, mobile, acct_id)
 
                 created_clients.append({
                     'tenant': tenant_id,
