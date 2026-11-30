@@ -92,7 +92,8 @@ CLIENTS_API_URL = None
 SAVINGS_API_URL = None
 SAVINGS_PRODUCTS_API_URL = None
 INTEROP_PARTIES_API_URL = None
-VNEXT_BASE_URL = None
+FSPIOP_BASE_URL = None
+VNEXT_REGISTRATION_PAUSE_S = 0.5
 # account-mapper is reached through kubectl port-forward (account_mapper.py)
 PH_NAMESPACE = "paymenthub"
 
@@ -595,34 +596,30 @@ def register_interop_party(headers, client_id, account_external_id, mobile_numbe
     return False
 
 def register_client_with_vnext(headers, tenant_id, mobile_number, currency="USD"):
-    url = f"{VNEXT_BASE_URL}{mobile_number}"
-    payload = {"fspId": tenant_id, "currency": currency}
-    vnext_headers = {
-        "fspiop-source": tenant_id,
-        "Date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "Accept": "application/json",
-        "Content-Type": "application/json"
+    """Associates the number with the tenant in the switch's account-lookup oracle, through the
+    switch's FSPIOP participants API (POST /participants/MSISDN/{number}, FSPIOP-Source = the
+    tenant). vNext's account lookup reads its builtin oracle, which this API writes; the
+    vnextadmin /_interop path posted to a separate HTTP oracle the lookup never consults, so
+    party lookups for those numbers failed with 3204 (GAZ-381). The API answers
+    202 and works asynchronously; an association that already exists is left as it is."""
+    url = f"{FSPIOP_BASE_URL}/participants/MSISDN/{mobile_number}"
+    content_type = "application/vnd.interoperability.participants+json;version=1.1"
+    fspiop_headers = {
+        "FSPIOP-Source": tenant_id,
+        "Date": datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"),
+        "Accept": content_type,
+        "Content-Type": content_type,
     }
     try:
-        resp = requests.post(url, headers=vnext_headers, json=payload, verify=False, timeout=30)
+        resp = requests.post(url, headers=fspiop_headers, json={"fspId": tenant_id, "currency": currency},
+                             verify=False, timeout=30)
         if 200 <= resp.status_code < 300:
-            print(f"vNext registration OK for {mobile_number}", file=sys.stderr)
+            print(f"vNext registration accepted for {mobile_number} -> {tenant_id}", file=sys.stderr)
+            # vNext Beta1 accepted (202) but silently dropped 1 of 18 associations posted back to back
+            # on Gazelle (2026-11-30); a short pause between them avoids it
+            time.sleep(VNEXT_REGISTRATION_PAUSE_S)
             return True
-        # 500 usually means duplicate association — verify with GET
-        if resp.status_code == 500:
-            get_resp = requests.get(url, headers={"Accept": "application/json"}, verify=False, timeout=30)
-            if get_resp.status_code == 200:
-                existing = get_resp.json()
-                if existing.get("fspId") == tenant_id:
-                    print(f"vNext already registered for {mobile_number} (skipping duplicate)", file=sys.stderr)
-                    return True
-                # Wrong FSP — delete and re-register
-                requests.delete(url, headers=vnext_headers, verify=False, timeout=30)
-                resp2 = requests.post(url, headers=vnext_headers, json=payload, verify=False, timeout=30)
-                if 200 <= resp2.status_code < 300:
-                    print(f"vNext re-registered {mobile_number} (was {existing.get('fspId')}, now {tenant_id})", file=sys.stderr)
-                    return True
-        print(f"✗ vNext registration failed for {mobile_number}: HTTP {resp.status_code}", file=sys.stderr)
+        print(f"✗ vNext registration failed for {mobile_number}: HTTP {resp.status_code} {resp.text[:200]}", file=sys.stderr)
     except Exception as e:
         print(f"✗ vNext registration failed for {mobile_number}: {e}", file=sys.stderr)
     return False
@@ -722,13 +719,13 @@ def get_gazelle_domain(cfg):
 
 def set_global_urls(domain):
     global API_BASE_URL, CLIENTS_API_URL, SAVINGS_API_URL, SAVINGS_PRODUCTS_API_URL
-    global INTEROP_PARTIES_API_URL, VNEXT_BASE_URL
+    global INTEROP_PARTIES_API_URL, FSPIOP_BASE_URL
     API_BASE_URL = f"https://mifos.{domain}/fineract-provider/api/v1"
     CLIENTS_API_URL = f"{API_BASE_URL}/clients"
     SAVINGS_API_URL = f"{API_BASE_URL}/savingsaccounts"
     SAVINGS_PRODUCTS_API_URL = f"{API_BASE_URL}/savingsproducts"
     INTEROP_PARTIES_API_URL = f"{API_BASE_URL}/interoperation/parties/MSISDN"
-    VNEXT_BASE_URL = f"http://vnextadmin.{domain}/_interop/participants/MSISDN/"
+    FSPIOP_BASE_URL = f"http://fspiop.{domain}"
 
 
 # ----------------------------------------------------------------------
