@@ -124,6 +124,11 @@ spec:
       value: "http://paymenthub-ee-bulk-processor:80/authorization/callback"
     - name: CONFIG_PARTYLOOKUP_ENABLE
       value: "true"
+    # Batch authorization (the payer bank's funds check) is off: it calls mock-payment-schema,
+    # which Gazelle is dropping. The real check is PHEE-493 (payer-bank authorization
+    # against the payer's Fineract balance in connector-ams-mifosx).
+    - name: CONFIG_AUTHORIZATION_ENABLED
+      value: "false"
     - name: CONFIG_APPROVAL_ENABLE
       value: "false"
     - name: CONFIG_ORDERING_ENABLE
