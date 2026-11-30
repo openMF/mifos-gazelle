@@ -128,6 +128,15 @@ def get_clients_from_mifos(config=None):
 
     return payer_closedloop, payer_mojaloop, payees
 
+
+def get_closedloop_payees(config=None, payer_msisdn=None):
+    """redbank's own customers, other than the payer: the closed-loop batch's payees.
+    redbank is the closed-loop bank (GAZ-381): it pays only its own customers, on-us in its
+    own Fineract, so its batches can't pay bluebank's."""
+    clients = query_mifos_clients('redbank', limit=20, mifos_host=get_mifos_host(config))
+    return [{'msisdn': c['msisdn'], 'name': c['name'], 'account': c['account'], 'amounts': [10.00, 16.00]}
+            for c in clients if c['msisdn'] != payer_msisdn]
+
 # ----------------------------------------------------------------------
 # CSV Generation
 # ----------------------------------------------------------------------
@@ -197,7 +206,8 @@ def write_csv_file(csv_path, transactions):
 
     return csv_path
 
-def generate_csv_files(output_dir=None, payer_msisdn_closedloop=None, payer_msisdn_mojaloop=None, payees=None, num_rows=None):
+def generate_csv_files(output_dir=None, payer_msisdn_closedloop=None, payer_msisdn_mojaloop=None, payees=None, num_rows=None,
+                       closedloop_payees=None):
     """
     Generate all example CSV files.
 
@@ -205,8 +215,9 @@ def generate_csv_files(output_dir=None, payer_msisdn_closedloop=None, payer_msis
         output_dir: Directory to write CSV files (defaults to script directory)
         payer_msisdn_closedloop: Payer phone number for CLOSEDLOOP (redbank)
         payer_msisdn_mojaloop: Payer phone number for MOJALOOP (greenbank)
-        payees: List of payee dictionaries
+        payees: List of payee dictionaries (bluebank's: the Mojaloop and Mastercard payees)
         num_rows: Number of rows to generate per file
+        closedloop_payees: redbank's own customers for the CLOSEDLOOP file (defaults to payees)
 
     Returns:
         Dictionary of generated file paths with payer info
@@ -230,7 +241,7 @@ def generate_csv_files(output_dir=None, payer_msisdn_closedloop=None, payer_msis
     suffix = f"-{num_rows}" if num_rows else "-4"
 
     # Generate closedloop CSV with redbank payer
-    closedloop_data = generate_csv_data('CLOSEDLOOP', payer_msisdn_closedloop, payees, num_rows)
+    closedloop_data = generate_csv_data('CLOSEDLOOP', payer_msisdn_closedloop, closedloop_payees or payees, num_rows)
     closedloop_path = output_dir / f'bulk-gazelle-closedloop{suffix}.csv'
     write_csv_file(closedloop_path, closedloop_data)
     files['closedloop'] = {'path': closedloop_path, 'payer': payer_msisdn_closedloop, 'tenant': 'redbank', 'rows': len(closedloop_data)}
@@ -291,7 +302,7 @@ Generated files (suffix indicates row count):
   - bulk-gazelle-mastercard-N.csv (MASTERCARD_CBS mode, greenbank-mastercard payer)
 
 Tenant/Mode mapping:
-  - CLOSEDLOOP → redbank tenant (payer), bluebank tenant (payees)
+  - CLOSEDLOOP → redbank tenant (payer and payees: redbank pays only its own customers, on-us)
     * Uses minimal_mock_fund_transfer workflow
     * Direct transfers within same Payment Hub instance
     * For testing: ./submit-batch.py -f bulk-gazelle-closedloop-N.csv --tenant redbank
@@ -349,6 +360,7 @@ Notes:
 
     # Query Mifos for client data (unless --no-mifos-query is set)
     payees = []
+    closedloop_payees = []
     if not args.no_mifos_query:
         try:
             payer_closedloop_mifos, payer_mojaloop_mifos, payees_mifos = get_clients_from_mifos(config)
@@ -360,6 +372,7 @@ Notes:
                 args.payer_msisdn_mojaloop = payer_mojaloop_mifos
             if payees_mifos:
                 payees = payees_mifos
+            closedloop_payees = get_closedloop_payees(config, args.payer_msisdn_closedloop)
 
             print(f"\n✓ Queried Mifos successfully", file=sys.stderr)
         except Exception as e:
@@ -384,13 +397,14 @@ Notes:
 
     # Generate requested CSV files
     if args.mode == 'all':
-        files = generate_csv_files(args.output_dir, args.payer_msisdn_closedloop, args.payer_msisdn_mojaloop, payees, args.num_rows)
+        files = generate_csv_files(args.output_dir, args.payer_msisdn_closedloop, args.payer_msisdn_mojaloop, payees, args.num_rows,
+                                   closedloop_payees)
         print(f"\n✓ Generated {len(files)} CSV files", file=sys.stderr)
     else:
         # Generate single mode
         suffix = f"-{args.num_rows}" if args.num_rows else "-4"
         if args.mode == 'closedloop':
-            data = generate_csv_data('CLOSEDLOOP', args.payer_msisdn_closedloop, payees, args.num_rows)
+            data = generate_csv_data('CLOSEDLOOP', args.payer_msisdn_closedloop, closedloop_payees or payees, args.num_rows)
             csv_path = args.output_dir / f'bulk-gazelle-{args.mode}{suffix}.csv'
             write_csv_file(csv_path, data)
             print(f"✓ Generated {csv_path} ({len(data)} rows, payer: {args.payer_msisdn_closedloop}, tenant: redbank)", file=sys.stderr)

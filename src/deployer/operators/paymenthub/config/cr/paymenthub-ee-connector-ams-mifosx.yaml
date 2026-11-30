@@ -138,5 +138,8 @@ spec:
       value: "basic"
     - name: AMS_LOCAL_TENANTS_2_FSPID
       value: "payerfsp"
+    # redbank is the closed-loop bank: it pays only its own customers, never through the switch.
+    - name: AMS_LOCAL_TENANTS_2_CLOSEDLOOP
+      value: "true"
     - name: JAVA_TOOL_OPTIONS
       value: "-Xms128m -Xmx256m -XX:+UseSerialGC -XX:ReservedCodeCacheSize=64m -XX:MaxMetaspaceSize=128m"
