@@ -8,7 +8,7 @@ customers plus one unregistered number, then checks what the GovStack spec asks 
   - the registered payees are paid and the batch completes;
   - the unregistered payee is left out, and no money moves for it;
   - the source is told: the batch status push (received by Gazelle's source-BB stand-in)
-    has numberFailedCases = 1 and failedAccountLookups naming that payee, with status RJCT
+    has numberOfFailedCases = 1 and failedAccountLookups naming that payee, with status RJCT
     and reason code AC03 (bulk-processor PHEE-542).
 
 Usage: verify-govstack-rejections.py [--config config.ini] [--tenant redbank]
@@ -116,8 +116,8 @@ def main():
 
     callback = stand_in_callback(correlation_id) if correlation_id else None
     rejected = (callback or {}).get("failedAccountLookups") or []
-    checks.append(("the source is told one payee was left out", (callback or {}).get("numberFailedCases") == 1,
-                   (callback or {}).get("numberFailedCases")))
+    checks.append(("the source is told one payee was left out", (callback or {}).get("numberOfFailedCases") == 1,
+                   (callback or {}).get("numberOfFailedCases")))
     first = rejected[0] if rejected else {}
     checks.append(("the left-out payee is the unregistered one", first.get("payeeFunctionalID") == UNREGISTERED,
                    first.get("payeeFunctionalID")))
