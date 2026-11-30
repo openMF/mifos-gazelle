@@ -5,8 +5,9 @@ GovStack failure path (GAZ-381): a batch with a payee the account mapper doesn't
 Submits a GovStack batch for the closed-loop bank (redbank) that pays its own registered
 customers plus one unregistered number, then checks what the GovStack spec asks for
 (v3.0 §9.1.2-9.1.3):
-  - the registered payees are paid and the batch completes;
-  - the unregistered payee is left out, and no money moves for it;
+  - the registered payees are paid and the batch finishes;
+  - the unregistered payee is left out, no money moves for it, and the batch's figures count it
+    as failed (3 transactions, 2 paid, 1 failed);
   - the source is told: the batch status push (received by Gazelle's source-BB stand-in)
     has numberOfFailedCases = 1 and failedAccountLookups naming that payee, with status RJCT
     and reason code AC03 (bulk-processor PHEE-542).
@@ -106,10 +107,13 @@ def main():
 
     summary = _verify.wait_for_batch(domain, batch_id, args.tenant)
     checks = []
-    status = (summary or {}).get("status")
-    checks.append(("the batch completes", status == "COMPLETED", status))
-    completed = (summary or {}).get("successful") or (summary or {}).get("completed")
-    checks.append(("the two registered payees are paid", completed == 2, completed))
+    figures = {k: (summary or {}).get(k) for k in ("total", "successful", "failed", "ongoing")}
+    checks.append(("the batch finishes (nothing ongoing)", figures["ongoing"] == 0, figures))
+    checks.append(("the two registered payees are paid", figures["successful"] == 2, figures))
+    # bulk-processor PHEE-542 + importer PHEE-542 + bff PHEE-542: the left-out payee is a failed transaction of the batch.
+    # The bff calls a batch with any failed transaction "Failed" (it has no partly-completed status).
+    checks.append(("the left-out payee counts as failed in the batch's figures",
+                   (figures["total"], figures["failed"]) == (3, 1), figures))
     transfers = _verify.fetch_batch_transfers(domain, batch_id, args.tenant) or []
     paid_to = sorted(t.get("payeePartyId") for t in transfers if t.get("status") == "COMPLETED")
     checks.append(("no transfer to the unregistered payee", UNREGISTERED not in paid_to, paid_to))
