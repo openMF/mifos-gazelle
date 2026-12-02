@@ -80,6 +80,11 @@ spec:
     failureThreshold: 3
     timeoutSeconds: 5
   environment:
+    # Refunds (POST /api/v1/transfer/{id}/refund) go to connector-channel; unset, the bff's default
+    # (http://bb-connector-channel.mifos.io) isn't in the cluster (GAZ-386). A refund also needs a bff
+    # that sends X-CorrelationID (PHEE-517), which channel requires, and imported transfer details (PHEE-519).
+    - name: CHANNEL_CONNECTOR_URL
+      value: "http://paymenthub-ee-connector-channel:8443"
     - name: FINERACT_DATASOURCE_CORE_USERNAME
       value: "mifos"
     - name: FINERACT_DATASOURCE_CORE_PASSWORD
