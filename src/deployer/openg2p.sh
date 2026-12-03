@@ -110,7 +110,8 @@ deploy_openg2p() {
   fi
 
   # A failed module is recorded and the loop CONTINUES, reported at the end.
-  local failed_modules=()
+  # incomplete_modules: pods ready, but the post-deploy setup reported problems.
+  local failed_modules=() incomplete_modules=()
   for module in "${OPENG2P_MODULES[@]}"; do
     enabled=$(_openg2p_module_enabled "$module")
     if [[ "$enabled" != "true" ]]; then
@@ -124,7 +125,7 @@ deploy_openg2p() {
       failed_modules+=("$module")
       log_warn "OpenG2P module '$module' is not fully ready — continuing with remaining modules"
     else
-      _openg2p_postdeploy "$module"
+      _openg2p_postdeploy "$module" || incomplete_modules+=("$module")
     fi
   done
 
@@ -134,7 +135,14 @@ deploy_openg2p() {
     log_warn "OpenG2P deployed with unready module(s): ${failed_modules[*]}"
     log_warn "Inspect with: kubectl get pods -n $OPENG2P_NAMESPACE | grep -E '${grep_alt}'"
   fi
-  log_banner "OpenG2P Deployed"
+  if [[ "${#incomplete_modules[@]}" -gt 0 ]]; then
+    log_warn "OpenG2P module(s) running but NOT fully set up: ${incomplete_modules[*]} — see the problem list above"
+  fi
+  if [[ "${#failed_modules[@]}" -gt 0 || "${#incomplete_modules[@]}" -gt 0 ]]; then
+    log_banner "OpenG2P Deployed — WITH PROBLEMS (see warnings above)"
+  else
+    log_banner "OpenG2P Deployed"
+  fi
   _openg2p_print_urls
 }
 
@@ -297,30 +305,34 @@ _openg2p_preflight_secrets() {
 #              are ready, unlike _openg2p_preflight_secrets which runs before.
 # Parameters:
 #   $1 - module name
+# Returns: 0 when setup completed; 1 when it reported problems (still non-fatal).
 #------------------------------------------------------------------------------
 _openg2p_postdeploy() {
-  local module="$1"
+  local module="$1" rc=0
   case "$module" in
     pbms)
       # Without this a fresh deploy is locked out of the Odoo UI.
-      _openg2p_pbms_fix_admin_login
+      _openg2p_pbms_fix_admin_login || rc=1
       # Wires the PBMS->PHEE connector. Needs pod network egress.
-      _openg2p_pbms_setup_phee
+      _openg2p_pbms_setup_phee || rc=1
       ;;
   esac
+  return "$rc"
 }
 
 #------------------------------------------------------------------------------
 # Function : _openg2p_pbms_setup_phee
 # Description: Runs the idempotent g2p_payment_phee enablement script. Non-fatal: a
 #              failure logs a warning and does not abort the deploy.
+# Returns: 0 on success; 1 when the script reported problems or is missing.
 #------------------------------------------------------------------------------
 _openg2p_pbms_setup_phee() {
   local script="${BASE_DIR}/src/utils/openg2p/setup-pbms-phee.sh"
-  [[ -x "$script" || -f "$script" ]] || { log_warn "setup-pbms-phee.sh not found at $script — skipping PHEE setup"; return 0; }
+  [[ -x "$script" || -f "$script" ]] || { log_warn "setup-pbms-phee.sh not found at $script — skipping PHEE setup"; return 1; }
   log_with_level "$INFO" "Enabling g2p_payment_phee connector on PBMS (this runs setup-pbms-phee.sh)"
   if ! bash "$script"; then
-    log_warn "g2p_payment_phee setup did not complete — run $script manually"
+    log_warn "g2p_payment_phee setup did not complete — fix the problems listed above, then re-run: bash $script"
+    return 1
   fi
 }
 
@@ -361,6 +373,7 @@ PYEOF
     log_ok
   else
     log_warn "PBMS admin login fixup did not complete — set it manually (odoo shell on the pbms-odoo pod)"
+    return 1
   fi
 }
 

@@ -555,6 +555,7 @@ the callback defaults are set in both places.
 
 | Symptom | What to do |
 |---|---|
+| Registry/Individuals menus missing | Gazelle temporarily skips the yanked `wkhtmltopdf` PyPI package, which blocked all addon dependencies; re-run `setup-pbms-phee.sh` and check any problems it lists |
 | "Send Payments" does nothing | Approve **both** the entitlements and the cycle first |
 | PBMS says "sent" but balances don't change | PBMS marks sent on POST and never polls. Check the balance in MifosX (Step 10) |
 | A beneficiary is never credited | Their MSISDN isn't in the vNext ALS oracle — re-run the data-setup script's oracle step |
