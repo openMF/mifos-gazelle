@@ -138,8 +138,6 @@ spec:
     # (GAZ-386). Ordering stays off until an image with PHEE-507 is pinned (ordering failed every batch before it).
     - name: CONFIG_ORDERING_FIELD
       value: "payerIdentifier"
-    - name: CHANNEL_HOSTNAME
-      value: "http://paymenthub-ee-connector-channel:8443"
     - name: CONFIG_SPLITTING_ENABLE
       value: "true"
     # SplittingRoute.java (non-GovStack path) skips sub-batch creation entirely --
