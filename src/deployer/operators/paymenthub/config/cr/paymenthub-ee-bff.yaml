@@ -16,7 +16,7 @@ spec:
   # Migrated to paymenthub-ee-bff (Java 21/Spring Boot 3.4; renamed "bff",
   # also absorbs ph-ee-operations-g2p-service). Port unchanged (5000, single
   # exposed port confirmed via `docker inspect`).
-  image: docker.io/openmf/paymenthub-ee-bff:dev-7969b83
+  image: docker.io/openmf/paymenthub-ee-bff:dev-fde7aca
   containerPort: 5000
   resources:
     limits:
@@ -80,6 +80,11 @@ spec:
     failureThreshold: 3
     timeoutSeconds: 5
   environment:
+    # Refunds (POST /api/v1/transfer/{id}/refund) go to connector-channel; unset, the bff's default
+    # (http://bb-connector-channel.mifos.io) isn't in the cluster (GAZ-386). A refund also needs a bff
+    # that sends X-CorrelationID (PHEE-517), which channel requires, and imported transfer details (PHEE-519).
+    - name: CHANNEL_CONNECTOR_URL
+      value: "http://paymenthub-ee-connector-channel:8443"
     - name: FINERACT_DATASOURCE_CORE_USERNAME
       value: "mifos"
     - name: FINERACT_DATASOURCE_CORE_PASSWORD
@@ -99,6 +104,10 @@ spec:
       value: ""
     - name: TENANTS
       value: "greenbank,bluebank,redbank"
+    # /api/v1/** needs a token (GAZ-371). Set here rather than in the shared "bb"
+    # profile (00-configmap.yaml), which connector-channel also reads.
+    - name: REST_AUTHORIZATION_ENABLED
+      value: "true"
     # Accept access tokens from the ops UI's Keycloak realm (infra chart). Tokens carry
     # the public issuer; the keys are fetched from the in-cluster service.
     - name: REST_AUTHORIZATION_KEYCLOAK_ISSUERURI

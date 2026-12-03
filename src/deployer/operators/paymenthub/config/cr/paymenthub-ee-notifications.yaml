@@ -50,8 +50,6 @@ spec:
       value: "message-gateway"
     - name: HOSTCONFIG_PORT
       value: "80"
-    - name: NOTIFICATION_LOCAL_HOST
-      value: "connector-notifications"
     # New image requires a datasource at startup (Flyway) that the old image
     # never needed — confirmed live via CrashLoopBackOff on a hardcoded
     # default host "operations-mysql" (doesn't exist; real Service is
@@ -63,10 +61,6 @@ spec:
       value: "mifos"
     - name: MYSQL_PASSWORD
       value: "password"
-    - name: NOTIFICATION_SUCCESS_ENABLED
-      value: "false"
-    - name: NOTIFICATION_FAILURE_ENABLED
-      value: "false"
     - name: LOGGING_LEVEL_ROOT
       value: "INFO"
     - name: JAVA_TOOL_OPTIONS

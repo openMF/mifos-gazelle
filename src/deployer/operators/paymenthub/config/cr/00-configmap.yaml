@@ -45,6 +45,8 @@ data:
     security.oauth2.resource.jwt.key-uri=http://ops-bk.GAZELLE_DOMAIN/oauth/token_key
 
     # REST authorization
+    # The BFF overrides this with REST_AUTHORIZATION_ENABLED=true on its CR (GAZ-371);
+    # connector-channel reads the same key and keeps it off.
     rest.authorization.enabled=false
     rest.authorization.host=http://ops-bk.GAZELLE_DOMAIN
 
@@ -66,22 +68,24 @@ data:
     gazelle.ph-ee-engine.ph_ee_connector_ams_mifos.dfspids=greenbank,redbank,bluebank
 
     # Tenant credentials for Fineract party/account lookup.
+    # fspId is what a payee's party lookup answer advertises, so it must be the tenant's switch participant ID
+    # (payerfsp/payeefsp aren't participants; PHEE-508).
     # Gazelle's three tenants (the jar's bb profile lists greenbank only).
     ams.local.tenants[0].name=greenbank
     ams.local.tenants[0].user=mifos
     ams.local.tenants[0].password=password
     ams.local.tenants[0].authtype=basic
-    ams.local.tenants[0].fspId=payerfsp
+    ams.local.tenants[0].fspId=greenbank
     ams.local.tenants[1].name=redbank
     ams.local.tenants[1].user=mifos
     ams.local.tenants[1].password=password
     ams.local.tenants[1].authtype=basic
-    ams.local.tenants[1].fspId=payerfsp
+    ams.local.tenants[1].fspId=redbank
     ams.local.tenants[2].name=bluebank
     ams.local.tenants[2].user=mifos
     ams.local.tenants[2].password=password
     ams.local.tenants[2].authtype=basic
-    ams.local.tenants[2].fspId=payeefsp
+    ams.local.tenants[2].fspId=bluebank
 
   application-tenants.properties: |
     # Greenbank - Payer using Mojaloop switch
