@@ -274,12 +274,14 @@ camunda-platform:
     enabled: false
     replicas: 1
     logLevel: info
+    # It uses about 485-530 MiB at rest (JVM, Netty buffers), so 600Mi left no room under load: it was OOM-killed
+    # once and timed out under load (GAZ-385).
     resources:
       requests:
         cpu: 100m
-        memory: 450Mi
+        memory: 512Mi
       limits:
-        memory: 600Mi
+        memory: 1Gi
     affinity: {}
     ingress:
       enabled: true
