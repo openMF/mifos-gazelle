@@ -90,6 +90,13 @@ spec:
       value: "false"
     - name: CAMEL_DISABLE_SSL
       value: "true"
+    # The BFF user bulk-processor takes an operations token as (password grant, for the batch summary and
+    # aggregate calls). bulk-processor ships no default for these any more (PHEE-515); this is the
+    # BFF's demo user.
+    - name: OPERATIONS_APP_USERNAME
+      value: "mifos"
+    - name: OPERATIONS_APP_PASSWORD
+      value: "password"
     - name: OPERATIONS_APP_CONTACTPOINT
       value: "http://paymenthub-ee-bff:80"
     - name: OPERATIONS_APP_ENDPOINTS_BATCH_TRANSACTION
