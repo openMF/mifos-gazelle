@@ -366,16 +366,17 @@ PYEOF
 
 #------------------------------------------------------------------------------
 # Function : _openg2p_module_enabled
-# Description: Returns "true"/"false" for a module from its OPENG2P_*_ENABLED config.
+# Description: Returns "true"/"false" for a module from its OPENG2P_*_ENABLED config; a missing
+#   key is "false", as in config.ini (GAZ-385).
 #------------------------------------------------------------------------------
 _openg2p_module_enabled() {
   local module="$1"
   local val
   case "$module" in
-    social-registry) val="${OPENG2P_SOCIAL_REGISTRY_ENABLED:-true}" ;;
-    pbms)            val="${OPENG2P_PBMS_ENABLED:-true}" ;;
-    spar)            val="${OPENG2P_SPAR_ENABLED:-true}" ;;
-    g2p-bridge)      val="${OPENG2P_G2P_BRIDGE_ENABLED:-true}" ;;
+    social-registry) val="${OPENG2P_SOCIAL_REGISTRY_ENABLED:-false}" ;;
+    pbms)            val="${OPENG2P_PBMS_ENABLED:-false}" ;;
+    spar)            val="${OPENG2P_SPAR_ENABLED:-false}" ;;
+    g2p-bridge)      val="${OPENG2P_G2P_BRIDGE_ENABLED:-false}" ;;
     *)               val="false" ;;
   esac
   echo "$val" | tr '[:upper:]' '[:lower:]'

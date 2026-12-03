@@ -22,7 +22,7 @@ spec:
   # despite docker inspect only showing one EXPOSE), and Camel/Undertow on
   # 5000 hosts the beneficiary CRUD rest() routes only. Verified end-to-end
   # live: POST /channel/transfer on 8443 returns 200 with a transactionId.
-  image: docker.io/openmf/paymenthub-ee-connector-channel:dev-8f084bb
+  image: docker.io/openmf/paymenthub-ee-connector-channel:dev-a73bb9e
   containerPort: 8443
   resources:
     limits:
@@ -98,8 +98,9 @@ spec:
       value: "paymenthub-infra-zeebe-gateway:26500"
     - name: DFSPIDS
       value: "greenbank,redbank,bluebank"
-    - name: TRANSACTIONIDLENGTH
-      value: "20"
+    # TRANSACTIONIDLENGTH is left unset: request-to-pay IDs stay UUIDs, as FSPIOP requires for a transaction
+    # request ID. "20" came over from the old Helm values (likely for M-PESA's ID limit), which Gazelle doesn't
+    # run (GAZ-385).
     - name: MPESA_NOTIFICATION_SUCCESS_ENABLED
       value: "false"
     - name: MPESA_NOTIFICATION_FAILURE_ENABLED
@@ -123,10 +124,6 @@ spec:
     - name: CHANNEL_TENANTSECONDARY_CLIENTSECRET
       value: "password"
     - name: CHANNEL_TENANTSECONDARY_TENANT
-      value: "bluebank"
-    - name: AMS
-      value: ""
-    - name: gsma_payee_tenant
       value: "bluebank"
     - name: redis_idempotency_enabled
       value: "true"

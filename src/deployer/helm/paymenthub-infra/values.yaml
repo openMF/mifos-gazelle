@@ -234,7 +234,8 @@ camunda-platform:
       - name: ZEEBE_BROKER_EXPORTERS_KAFKA_JARPATH
         value: "/exporters/ph-ee-kafka-exporter.jar"
       - name: ZEEBE_BROKER_EXPORTERS_KAFKA_CLASSNAME
-        value: "hu.dpc.rt.kafkastreamer.exporter.KafkaExporter"
+        # PHEE-465 moved the exporter to org.mifos.phee; set with the jar URL in config/ph_values.yaml
+        value: "org.mifos.phee.kafkastreamer.exporter.KafkaExporter"
       - name: ZEEBE_BROKER_BACKPRESSURE_VEGAS_INITIALLIMIT
         value: "1000"
       - name: ZEEBE_BROKER_BACKPRESSURE_VEGAS_ALPHA
@@ -280,12 +281,14 @@ camunda-platform:
     enabled: false
     replicas: 1
     logLevel: info
+    # It uses about 485-530 MiB at rest (JVM, Netty buffers), so 600Mi left no room under load: it was OOM-killed
+    # once and timed out under load (GAZ-385).
     resources:
       requests:
         cpu: 100m
-        memory: 450Mi
+        memory: 512Mi
       limits:
-        memory: 600Mi
+        memory: 1Gi
     affinity: {}
     # No ingress (GAZ-387): the gateway's gRPC API deploys BPMNs and starts, cancels and changes workflows, with no
     # authentication. Workers and connectors reach it in-cluster.
