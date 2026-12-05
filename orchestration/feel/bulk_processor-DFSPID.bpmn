@@ -253,8 +253,8 @@
     <bpmn:sequenceFlow id="Flow_1phtnlz" name="Retry Count &#60; n" sourceRef="Gateway_1s0i4ln" targetRef="send-callback">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= callbackRetryCount &lt; maxCallbackRetry</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:exclusiveGateway id="Gateway_0osfmdz">
-      <bpmn:incoming>Flow_06lz8g7</bpmn:incoming>
+    <bpmn:exclusiveGateway id="Gateway_batchFailed" name="Notify failure?" default="Flow_145ut1o">
+      <bpmn:documentation>PHEE-512: every failure ends here, at "Batch Failed", not at the success gateway's "End". The importer marks a batch whose flow ends at an end event named *Failed as failed. With failure notifications on (bulk-processor sets them off), the flow ends at the notification ends instead, and the batch isn't marked.</bpmn:documentation>
       <bpmn:incoming>Flow_01p8efv</bpmn:incoming>
       <bpmn:incoming>Flow_07xk2cv</bpmn:incoming>
       <bpmn:incoming>Flow_1f1ibfg</bpmn:incoming>
@@ -264,27 +264,30 @@
       <bpmn:incoming>Flow_1e3gi84</bpmn:incoming>
       <bpmn:incoming>Flow_16yundm</bpmn:incoming>
       <bpmn:outgoing>Flow_145ut1o</bpmn:outgoing>
-      <bpmn:outgoing>Flow_08jjm67</bpmn:outgoing>
       <bpmn:outgoing>Flow_0czqxi5</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:exclusiveGateway id="Gateway_0osfmdz">
+      <bpmn:incoming>Flow_06lz8g7</bpmn:incoming>
+      <bpmn:outgoing>Flow_08jjm67</bpmn:outgoing>
       <bpmn:outgoing>Flow_0v5a0du</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:sequenceFlow id="Flow_06lz8g7" sourceRef="Gateway_05fs96v" targetRef="Gateway_0osfmdz" />
-    <bpmn:sequenceFlow id="Flow_01p8efv" name="Party Lookup Failed" sourceRef="Gateway_1up9qwo" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_01p8efv" name="Party Lookup Failed" sourceRef="Gateway_1up9qwo" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=partyLookupFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_07xk2cv" name="Approval Failed" sourceRef="Gateway_1rhnyf0" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_07xk2cv" name="Approval Failed" sourceRef="Gateway_1rhnyf0" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=approvalFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_1f1ibfg" name="Ordering Failed" sourceRef="Gateway_0oukw4s" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_1f1ibfg" name="Ordering Failed" sourceRef="Gateway_0oukw4s" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=orderingFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_0pyarpp" name="Splitting Failed" sourceRef="Gateway_10aswsj" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_0pyarpp" name="Splitting Failed" sourceRef="Gateway_10aswsj" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=formattingFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_0wi2mgf" name="Formatting Failed" sourceRef="Gateway_1yqmbez" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_0wi2mgf" name="Formatting Failed" sourceRef="Gateway_1yqmbez" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=splittingFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_1rquimq" name="Merge Failed " sourceRef="Gateway_08s50a1" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_1rquimq" name="Merge Failed " sourceRef="Gateway_08s50a1" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=mergeFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:serviceTask id="createFailureMsg" name="Create Failure Message">
@@ -294,16 +297,14 @@
       <bpmn:incoming>Flow_0czqxi5</bpmn:incoming>
       <bpmn:outgoing>Flow_10l0nox</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:endEvent id="Event_11auvb6" name="Failure">
+    <bpmn:endEvent id="Event_BatchFailed" name="Batch Failed">
       <bpmn:incoming>Flow_145ut1o</bpmn:incoming>
       <bpmn:incoming>Flow_1263i40</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:endEvent id="Event_1g7s82g" name="End">
       <bpmn:incoming>Flow_08jjm67</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:sequenceFlow id="Flow_145ut1o" name="Bulk Notif Failure Disabled" sourceRef="Gateway_0osfmdz" targetRef="Event_11auvb6">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=isNotificationsFailureEnabled = false</bpmn:conditionExpression>
-    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_145ut1o" name="Notify failure disabled" sourceRef="Gateway_batchFailed" targetRef="Event_BatchFailed" />
     <bpmn:sequenceFlow id="Flow_08jjm67" name="Bulk Notif Success Disabled" sourceRef="Gateway_0osfmdz" targetRef="Event_1g7s82g">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=isNotificationsSuccessEnabled = false</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
@@ -314,8 +315,8 @@
       <bpmn:incoming>Flow_0v5a0du</bpmn:incoming>
       <bpmn:outgoing>Flow_0cwo87q</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:sequenceFlow id="Flow_0czqxi5" name="Bulk Notif Failure Enabled" sourceRef="Gateway_0osfmdz" targetRef="createFailureMsg">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=isNotificationsFailureEnabled = true</bpmn:conditionExpression>
+    <bpmn:sequenceFlow id="Flow_0czqxi5" name="Bulk Notif Failure Enabled" sourceRef="Gateway_batchFailed" targetRef="createFailureMsg">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=is defined(isNotificationsFailureEnabled) and isNotificationsFailureEnabled = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_0v5a0du" name="Bulk Notif Success Disabled" sourceRef="Gateway_0osfmdz" targetRef="createSuccessMsg">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=isNotificationsSuccessEnabled = true</bpmn:conditionExpression>
@@ -430,7 +431,7 @@
     </bpmn:exclusiveGateway>
     <bpmn:sequenceFlow id="Flow_13bbfpz" sourceRef="StartEvent" targetRef="Gateway_0s1h8t9" />
     <bpmn:sequenceFlow id="Flow_160kxi5" name="Valid Data in Batch File" sourceRef="Gateway_0s1h8t9" targetRef="partyLookupUpEnableCheck" />
-    <bpmn:sequenceFlow id="Flow_1263i40" name="File Validation Failed" sourceRef="Gateway_0s1h8t9" targetRef="Event_11auvb6">
+    <bpmn:sequenceFlow id="Flow_1263i40" name="File Validation Failed" sourceRef="Gateway_0s1h8t9" targetRef="Event_BatchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=isFileValid = false</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:exclusiveGateway id="Gateway_1gk2pue">
@@ -482,7 +483,7 @@
     <bpmn:sequenceFlow id="Flow_14v5hao" sourceRef="Gateway_1c3zjtx" targetRef="Gateway_0fu85l2">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=authorizationSuccessful = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_1e3gi84" name="Authorization Failed" sourceRef="Gateway_1c3zjtx" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_1e3gi84" name="Authorization Failed" sourceRef="Gateway_1c3zjtx" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=authorizationSuccessful = false</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_1ytq8zs" sourceRef="approvalEnableCheck" targetRef="Gateway_0fu85l2">
@@ -525,7 +526,7 @@
       <bpmn:incoming>Flow_1qfedra</bpmn:incoming>
       <bpmn:outgoing>Flow_01as8cw</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:sequenceFlow id="Flow_16yundm" name="De Bulking Failed" sourceRef="Gateway_0r04yxl" targetRef="Gateway_0osfmdz">
+    <bpmn:sequenceFlow id="Flow_16yundm" name="De Bulking Failed" sourceRef="Gateway_0r04yxl" targetRef="Gateway_batchFailed">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=deduplicationFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:exclusiveGateway id="Gateway_0hzpwsx">
@@ -581,7 +582,7 @@
         <di:waypoint x="1830" y="712" />
         <di:waypoint x="1830" y="180" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1836" y="333" width="87" height="14" />
         </bpmndi:BPMNLabel>
@@ -628,7 +629,7 @@
         <di:waypoint x="1160" y="712" />
         <di:waypoint x="1160" y="180" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1167" y="326" width="65" height="27" />
         </bpmndi:BPMNLabel>
@@ -828,12 +829,12 @@
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_0czqxi5_di" bpmnElement="Flow_0czqxi5">
-        <di:waypoint x="4995" y="630" />
-        <di:waypoint x="5330" y="630" />
-        <di:waypoint x="5330" y="340" />
+        <di:waypoint x="4995" y="280" />
+        <di:waypoint x="5460" y="280" />
+        <di:waypoint x="5460" y="340" />
         <di:waypoint x="5500" y="340" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="5388" y="356" width="84" height="27" />
+          <dc:Bounds x="5005" y="262" width="130" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_08jjm67_di" bpmnElement="Flow_08jjm67">
@@ -845,19 +846,18 @@
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_145ut1o_di" bpmnElement="Flow_145ut1o">
-        <di:waypoint x="4995" y="630" />
-        <di:waypoint x="5090" y="630" />
-        <di:waypoint x="5090" y="320" />
+        <di:waypoint x="4970" y="305" />
+        <di:waypoint x="4970" y="320" />
         <di:waypoint x="5122" y="320" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="4998" y="378" width="84" height="27" />
+          <dc:Bounds x="4976" y="324" width="110" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_1rquimq_di" bpmnElement="Flow_1rquimq">
         <di:waypoint x="4470" y="725" />
         <di:waypoint x="4470" y="170" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="4477" y="323" width="65" height="14" />
         </bpmndi:BPMNLabel>
@@ -866,7 +866,7 @@
         <di:waypoint x="2770" y="712" />
         <di:waypoint x="2770" y="180" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="2787" y="323" width="86" height="14" />
         </bpmndi:BPMNLabel>
@@ -875,7 +875,7 @@
         <di:waypoint x="2450" y="712" />
         <di:waypoint x="2450" y="180" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="2463" y="323" width="73" height="14" />
         </bpmndi:BPMNLabel>
@@ -884,7 +884,7 @@
         <di:waypoint x="2130" y="712" />
         <di:waypoint x="2130" y="180" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="2142" y="323" width="76" height="14" />
         </bpmndi:BPMNLabel>
@@ -893,7 +893,7 @@
         <di:waypoint x="1490" y="712" />
         <di:waypoint x="1490" y="180" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="1501" y="323" width="77" height="14" />
         </bpmndi:BPMNLabel>
@@ -902,7 +902,7 @@
         <di:waypoint x="640" y="712" />
         <di:waypoint x="640" y="180" />
         <di:waypoint x="4970" y="170" />
-        <di:waypoint x="4970" y="605" />
+        <di:waypoint x="4970" y="255" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="647" y="316" width="65" height="27" />
         </bpmndi:BPMNLabel>
@@ -1189,13 +1189,19 @@
       <bpmndi:BPMNShape id="Gateway_1s0i4ln_di" bpmnElement="Gateway_1s0i4ln" isMarkerVisible="true">
         <dc:Bounds x="3615" y="1115" width="50" height="50" />
       </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_batchFailed_di" bpmnElement="Gateway_batchFailed" isMarkerVisible="true">
+        <dc:Bounds x="4945" y="255" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="5000" y="295" width="80" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_0osfmdz_di" bpmnElement="Gateway_0osfmdz" isMarkerVisible="true">
         <dc:Bounds x="4945" y="605" width="50" height="50" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Activity_01660bk_di" bpmnElement="createFailureMsg" bioc:stroke="rgb(142, 36, 170)" bioc:fill="rgb(225, 190, 231)">
         <dc:Bounds x="5500" y="300" width="100" height="80" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Event_0yehhqa_di" bpmnElement="Event_11auvb6" bioc:stroke="rgb(229, 57, 53)" bioc:fill="rgb(255, 205, 210)">
+      <bpmndi:BPMNShape id="Event_0yehhqa_di" bpmnElement="Event_BatchFailed" bioc:stroke="rgb(229, 57, 53)" bioc:fill="rgb(255, 205, 210)">
         <dc:Bounds x="5122" y="302" width="36" height="36" />
         <bpmndi:BPMNLabel>
           <dc:Bounds x="5123" y="348" width="34" height="14" />
