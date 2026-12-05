@@ -42,7 +42,6 @@ sudo ./setup-env.sh -m cleanall             # full teardown (k3s or Colima)
 ```bash
 # Payments
 src/utils/make-payment.sh                   # test payment
-src/utils/batch/test-curl-batch.sh          # batch payment API test
 src/utils/batch/test-mastercard-e2e.sh      # Mastercard CBS end-to-end
 
 # Kubernetes

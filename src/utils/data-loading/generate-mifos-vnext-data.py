@@ -569,7 +569,7 @@ def register_beneficiary_with_identity_mapper(tenant_id, mobile_number, account_
 
     beneficiary = {
         "payeeIdentity": mobile_number,
-        "paymentModality": "00",  # MSISDN payment modality
+        "paymentModality": "00",  # ACCOUNT_ID (01 is MSISDN)
         "financialAddress": str(account_id),
         "bankingInstitutionCode": tenant_id  # Payee FSP
     }

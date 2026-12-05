@@ -130,8 +130,21 @@ if [ -f /var/run/secrets/kubernetes.io/serviceaccount/token ]; then
     echo "Zeebe BPMN Deployment Tool (Kubernetes Internal)"
     echo "================================================================"
 else
-    # Running externally, use ingress
-    HOST="https://zeebeops.$domain/zeebe/upload"
+    # Running externally: zeebe-ops has no ingress (GAZ-387), so reach it through kubectl port-forward
+    PF_OUT=$(mktemp)
+    kubectl port-forward -n paymenthub svc/paymenthub-ee-zeebe-ops :80 > "$PF_OUT" 2>&1 &
+    PF_PID=$!
+    trap 'kill $PF_PID 2>/dev/null; rm -f "$PF_OUT"' EXIT
+    for _ in $(seq 1 30); do
+        PF_PORT=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$PF_OUT" | head -1)
+        [ -n "$PF_PORT" ] && break
+        sleep 1
+    done
+    if [ -z "$PF_PORT" ]; then
+        echo "ERROR: could not port-forward to svc/paymenthub-ee-zeebe-ops in namespace paymenthub" >&2
+        exit 1
+    fi
+    HOST="http://127.0.0.1:${PF_PORT}/zeebe/upload"
     echo "================================================================"
     echo "Zeebe BPMN Deployment Tool"
     echo "================================================================"
