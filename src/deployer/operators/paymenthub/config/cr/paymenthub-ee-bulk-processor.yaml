@@ -90,6 +90,13 @@ spec:
       value: "false"
     - name: CAMEL_DISABLE_SSL
       value: "true"
+    # The BFF user bulk-processor takes an operations token as (password grant, for the batch summary and
+    # aggregate calls). bulk-processor ships no default for these any more (PHEE-515); this is the
+    # BFF's demo user.
+    - name: OPERATIONS_APP_USERNAME
+      value: "mifos"
+    - name: OPERATIONS_APP_PASSWORD
+      value: "password"
     - name: OPERATIONS_APP_CONTACTPOINT
       value: "http://paymenthub-ee-bff:80"
     - name: OPERATIONS_APP_ENDPOINTS_BATCH_TRANSACTION
@@ -121,10 +128,10 @@ spec:
       value: "false"
     - name: CONFIG_ORDERING_ENABLE
       value: "false"
+    # Empty, this overrode the default and failed bulk-processor's start-up check as soon as ordering was on
+    # (GAZ-386). Ordering stays off until an image with PHEE-507 is pinned (ordering failed every batch before it).
     - name: CONFIG_ORDERING_FIELD
-      value: ""
-    - name: CHANNEL_HOSTNAME
-      value: "http://paymenthub-ee-connector-channel:8443"
+      value: "payerIdentifier"
     - name: CONFIG_SPLITTING_ENABLE
       value: "true"
     # SplittingRoute.java (non-GovStack path) skips sub-batch creation entirely --
