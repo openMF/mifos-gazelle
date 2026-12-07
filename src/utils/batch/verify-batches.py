@@ -239,11 +239,12 @@ def fetch_batch_transfers(domain, batch_id, tenant, page_size=20):
 FAILED_BATCH_NOTE = "Failed Batch Request"   # the importer's note on a batch whose flow failed
 
 
-MOCK_CALLBACK_URL = "http://paymenthub-ee-connector-mock-payment-schema:8080/batches/{}/callback"
+# where submit-batch.py points each batch's status push: the source-BB stand-in (GAZ-381)
+CALLBACK_URL = _submit.SOURCE_BB_CALLBACK_BASE + "/batches/{}/callback"
 
 
 def _in_cluster_http(method, url):
-    """(status, body) of an HTTP call made from bulk-processor's pod (the mock has no ingress), or (None, error)."""
+    """(status, body) of an HTTP call made from bulk-processor's pod (the stand-in has no ingress), or (None, error)."""
     try:
         out = subprocess.run(
             ["kubectl", "-n", "paymenthub", "exec", "deploy/paymenthub-ee-bulk-processor", "-c",
@@ -258,16 +259,16 @@ def _in_cluster_http(method, url):
 
 
 def callback_receiver_present():
-    """Whether the mock receives batch callbacks (e2e-tests PHEE-545): a PUT to the path is 405 if it exists, 404 if not."""
-    status, _ = _in_cluster_http("PUT", MOCK_CALLBACK_URL.format("probe"))
+    """Whether the source-BB stand-in is up to receive batch callbacks: it answers a PUT to the path with 405."""
+    status, _ = _in_cluster_http("PUT", CALLBACK_URL.format("probe"))
     return status == 405
 
 
 def wait_for_callback(correlation_id, timeout=60, poll_interval=5):
-    """The batch's callback body as the mock received it, or None after the timeout (PHEE-545)."""
+    """The batch's callback body as the stand-in received it, or None after the timeout (PHEE-545)."""
     deadline = time.time() + timeout
     while True:
-        status, body = _in_cluster_http("GET", MOCK_CALLBACK_URL.format(correlation_id))
+        status, body = _in_cluster_http("GET", CALLBACK_URL.format(correlation_id))
         if status == 200:
             return body
         if time.time() >= deadline:
@@ -524,7 +525,7 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
     parser.add_argument("--no-transfers", action="store_true",
                         help="Skip per-transfer detail output")
     parser.add_argument("--no-callback-check", action="store_true",
-                        help="Don't check that each batch's callback reached the mock")
+                        help="Don't check that each batch's callback reached the source-BB stand-in")
     parser.add_argument("--interactive", "-I", action="store_true",
                         help="Interactive mode — choose scenarios and options via prompts")
     args = parser.parse_args()
@@ -689,10 +690,10 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
     with _print_lock:
         print("\r\033[2K", end="", flush=True)   # clear any leftover progress line
 
-    # Callbacks are checked only against a mock that can receive them (e2e-tests PHEE-545); the pinned one answers 404.
+    # Callbacks are checked only when the source-BB stand-in is deployed to receive them.
     check_callbacks = not args.no_callback_check and callback_receiver_present()
     if not args.no_callback_check and not check_callbacks:
-        print(warn("  The mock can't receive batch callbacks (needs mock-payment-schema with PHEE-545): not checking them"))
+        print(warn("  The source-BB stand-in isn't answering, so batch callbacks can't be received: not checking them"))
 
     # Print full details in original submission order.
     results = []
@@ -719,13 +720,13 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             transfers = fetch_batch_transfers(domain, batch_id, scenario["tenant"])
             print_transfers(transfers)
 
-        # the batch's callback (PHEE-545): checked only when the mock can receive it
+        # the batch's callback (PHEE-545): checked only when the stand-in can receive it
         callback = "skipped"
         if check_callbacks and sub.get("correlation_id"):
             body = wait_for_callback(sub["correlation_id"])
             if body is None:
                 callback = "missing"
-                print(fail("  Callback: none reached the mock within 60s"))
+                print(fail("  Callback: none reached the source-BB stand-in within 60s"))
             else:
                 callback = "received"
                 print(ok(f"  Callback: received ({body[:120]})"))
