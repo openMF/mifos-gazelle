@@ -99,6 +99,84 @@ wait_for_pods_ready() {
     log_ok
 }
 #------------------------------------------------------------------------------
+# Function : start_port_forward
+# Description: Starts `kubectl port-forward` to a service on a free local port, and
+#   waits until it's listening. For services that have no ingress (GAZ-387), such as
+#   zeebe-ops. Sets PORT_FORWARD_PID and PORT_FORWARD_PORT; stop it with
+#   stop_port_forward.
+# Parameters:
+#   $1 - Namespace
+#   $2 - Service name
+#   $3 - Service port
+#------------------------------------------------------------------------------
+start_port_forward() {
+  local namespace="$1" service="$2" port="$3"
+  local out
+  out=$(mktemp)
+  kubectl port-forward -n "$namespace" "svc/$service" ":$port" > "$out" 2>&1 &
+  PORT_FORWARD_PID=$!
+  PORT_FORWARD_PORT=""
+  local i
+  for i in $(seq 1 30); do
+    PORT_FORWARD_PORT=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$out" | head -1)
+    [[ -n "$PORT_FORWARD_PORT" ]] && break
+    kill -0 "$PORT_FORWARD_PID" 2> /dev/null || break
+    sleep 1
+  done
+  rm -f "$out"
+  if [[ -z "$PORT_FORWARD_PORT" ]]; then
+    stop_port_forward
+    return 1
+  fi
+}
+
+stop_port_forward() {
+  [[ -n "$PORT_FORWARD_PID" ]] && kill "$PORT_FORWARD_PID" 2> /dev/null
+  wait "$PORT_FORWARD_PID" 2> /dev/null
+  PORT_FORWARD_PID=""
+}
+
+#------------------------------------------------------------------------------
+# Function : ensure_console_auth
+# Description: Makes sure <namespace> has the gazelle-console-auth secret that the
+#   console ingresses (Kibana, Elasticsearch, Redpanda console, mongo-express,
+#   Zeebe Operate, MinIO console) use for NGINX basic auth (GAZ-387: they were open
+#   to anyone who could reach the ingress). An existing secret is kept, so the
+#   password survives a redeploy of the apps. Otherwise the credentials come from
+#   another namespace's secret, then from config.ini [general] console_username /
+#   console_password, and last from a generated password.
+# Parameters:
+#   $1 - Namespace
+#------------------------------------------------------------------------------
+ensure_console_auth() {
+  local namespace="$1"
+  local secret="gazelle-console-auth"
+  kubectl get secret "$secret" -n "$namespace" > /dev/null 2>&1 && return 0
+
+  local username password other
+  for other in "$INFRA_NAMESPACE" "$PH_NAMESPACE"; do
+    [[ -z "$other" || "$other" == "$namespace" ]] && continue
+    if kubectl get secret "$secret" -n "$other" > /dev/null 2>&1; then
+      username=$(kubectl get secret "$secret" -n "$other" -o jsonpath='{.data.username}' | base64 -d)
+      password=$(kubectl get secret "$secret" -n "$other" -o jsonpath='{.data.password}' | base64 -d)
+      break
+    fi
+  done
+  if [[ -z "$password" ]]; then
+    username="${console_username:-admin}"
+    password="${console_password:-$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 20)}"
+  fi
+
+  # NGINX reads the "auth" key: an htpasswd line (apr1, which openssl makes on Linux and macOS)
+  local htpasswd_line
+  htpasswd_line="${username}:$(openssl passwd -apr1 "$password")"
+  kubectl create secret generic "$secret" -n "$namespace" \
+    --from-literal=auth="$htpasswd_line" \
+    --from-literal=username="$username" \
+    --from-literal=password="$password" > /dev/null
+}
+
+#------------------------------------------------------------------------------
 # Function : create_ingress_secret
 # Description: Creates a self-signed TLS cert with multiple SANs and stores it as a Kubernetes secret.
 # Parameters:

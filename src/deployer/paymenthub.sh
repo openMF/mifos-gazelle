@@ -36,6 +36,10 @@ deploy_ph(){
   create_namespace "$PH_NAMESPACE"
   log_ok
 
+  log_step "Console credentials (basic auth)"
+  ensure_console_auth "$PH_NAMESPACE"
+  log_ok
+
   # Step 1 — infra services via Helm (Zeebe, operationsmysql, Redis, MinIO, Kafka)
   # Helm --wait already blocks until all chart pods are ready; no extra wait needed.
   deploy_ph_infra_helm
@@ -296,14 +300,21 @@ wait_for_phee_crs_ready() {
 
 #------------------------------------------------------------------------------
 # Function : deploy_bpmns
-# Description: Deploys BPMN diagrams to Zeebe via the zeebe-ops ingress.
+# Description: Deploys BPMN diagrams to Zeebe through zeebe-ops, reached with
+#   kubectl port-forward: zeebe-ops has no ingress (GAZ-387), because anyone who
+#   reached it could deploy workflows and change running ones.
 #------------------------------------------------------------------------------
 deploy_bpmns() {
-  local host="https://zeebeops.$GAZELLE_DOMAIN/zeebe/upload"
   local bpmns_dir="$BASE_DIR/orchestration/feel"
   local failed=0
 
   log_step "Deploying BPMN diagrams"
+
+  if ! start_port_forward "$PH_NAMESPACE" paymenthub-ee-zeebe-ops 80; then
+    log_warn "Could not port-forward to zeebe-ops; BPMNs not deployed"
+    return 1
+  fi
+  local host="http://127.0.0.1:${PORT_FORWARD_PORT}/zeebe/upload"
 
   local files=()
   for f in "$bpmns_dir"/*.bpmn; do
@@ -336,6 +347,8 @@ deploy_bpmns() {
     fi
     sleep 1
   done
+
+  stop_port_forward
 
   if [ "$failed" -eq 0 ]; then
     log_ok

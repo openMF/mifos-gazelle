@@ -27,6 +27,7 @@ fi
 
 PH_NAMESPACE=$(grep '^PH_NAMESPACE' "$CONFIG_INI" | cut -d'=' -f2 | tr -d ' ')
 PH_NAMESPACE="${PH_NAMESPACE:-paymenthub}"
+INFRA_NAMESPACE="${INFRA_NAMESPACE:-infra}"
 
 TIMEOUT=10   # seconds per request
 PASS=0
@@ -64,6 +65,45 @@ check_service() {
         http_code="200"
     fi
     report "$label" "$http_code" "$critical"
+}
+
+# check_protected <label> <url>
+# For the consoles behind NGINX basic auth (GAZ-387): without credentials they must
+# answer 401, and with the gazelle-console-auth credentials they must be up
+# (1xx-4xx). A console that answers without credentials fails CI.
+check_protected() {
+    local label="$1" url="$2"
+    local anonymous with_login user pass
+    anonymous=$(curl -sk -o /dev/null -w "%{http_code}" --max-time "$TIMEOUT" "$url" 2>/dev/null) || true
+    if [[ "$anonymous" != "401" ]]; then
+        printf "  ${RED}[FAIL]${RESET} %-52s HTTP %s without a login (want 401)  ← CRITICAL\n" "$label" "$anonymous"
+        FAIL=$((FAIL + 1))
+        return
+    fi
+    user=$(kubectl get secret gazelle-console-auth -n "$INFRA_NAMESPACE" -o jsonpath='{.data.username}' 2>/dev/null | base64 -d)
+    pass=$(kubectl get secret gazelle-console-auth -n "$INFRA_NAMESPACE" -o jsonpath='{.data.password}' 2>/dev/null | base64 -d)
+    with_login=$(curl -sk -o /dev/null -w "%{http_code}" --max-time "$TIMEOUT" -u "$user:$pass" -L "$url" 2>/dev/null) || true
+    # with the login, the console itself must answer (not another 401 or a 5xx)
+    if [[ "$with_login" =~ ^[123] ]]; then
+        printf "  ${GREEN}[PASS]${RESET} %-52s 401 without a login, HTTP %s with it\n" "$label" "$with_login"
+        PASS=$((PASS + 1))
+    else
+        printf "  ${RED}[FAIL]${RESET} %-52s HTTP %s with the login  ← CRITICAL\n" "$label" "$with_login"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+# check_no_ingress <label> <namespace> <ingress name>
+# For services that must not be published (GAZ-387): fails CI if the ingress exists.
+check_no_ingress() {
+    local label="$1" namespace="$2" name="$3"
+    if kubectl get ingress "$name" -n "$namespace" >/dev/null 2>&1; then
+        printf "  ${RED}[FAIL]${RESET} %-52s has an ingress (%s/%s)  ← CRITICAL\n" "$label" "$namespace" "$name"
+        FAIL=$((FAIL + 1))
+    else
+        printf "  ${GREEN}[PASS]${RESET} %-52s no ingress\n" "$label"
+        PASS=$((PASS + 1))
+    fi
 }
 
 # report <label> <http_code> <critical: true|false>
@@ -106,24 +146,33 @@ check_endpoint "PHEE Operations Web"          "https://ops.${GAZELLE_DOMAIN}"   
 check_endpoint "PHEE Channel Connector"       "https://channel.${GAZELLE_DOMAIN}"                         true
 check_endpoint "PHEE Operations App (API)"    "https://ops-bk.${GAZELLE_DOMAIN}/actuator/health"          true
 check_service  "PHEE Identity Account Mapper" "$PH_NAMESPACE" "paymenthub-ee-account-mapper:80" "/actuator/health" true
+check_service  "PHEE Zeebe Ops"               "$PH_NAMESPACE" "paymenthub-ee-zeebe-ops:8080" "/actuator/health" true
+
+echo ""
+echo -e "${BLUE}--- Consoles: basic auth (GAZ-387) ---${RESET}"
+check_protected "Elasticsearch"               "http://elasticsearch.${GAZELLE_DOMAIN}"
+check_protected "Kibana"                      "http://kibana.${GAZELLE_DOMAIN}"
+check_protected "Mongo Express"               "http://mongoexpress.${GAZELLE_DOMAIN}"
+check_protected "Redpanda Console"            "http://redpanda-console.${GAZELLE_DOMAIN}"
+check_protected "Minio Console"               "http://minio-console.${GAZELLE_DOMAIN}"
+check_protected "Zeebe Operate"               "http://zeebe-operate.${GAZELLE_DOMAIN}"
+
+echo ""
+echo -e "${BLUE}--- Not published (GAZ-387) ---${RESET}"
+check_no_ingress "Account Mapper"             "$PH_NAMESPACE" paymenthub-ee-account-mapper
+check_no_ingress "Zeebe Ops"                  "$PH_NAMESPACE" paymenthub-ee-zeebe-ops
+check_no_ingress "Connector Bulk"             "$PH_NAMESPACE" paymenthub-ee-connector-bulk
+check_no_ingress "AMS Mifos Connector"        "$PH_NAMESPACE" paymenthub-ee-connector-ams-mifosx
+check_no_ingress "Minio S3 API"               "$PH_NAMESPACE" minio
+check_no_ingress "Zeebe Gateway"              "$PH_NAMESPACE" paymenthub-infra-zeebe-gateway
 
 echo ""
 echo -e "${BLUE}--- Informational (reported but do not block CI) ---${RESET}"
-check_endpoint "Elasticsearch"                "http://elasticsearch.${GAZELLE_DOMAIN}"                    false
-check_endpoint "Kibana"                       "http://kibana.${GAZELLE_DOMAIN}"                           false
-check_endpoint "Mongo Express"                "http://mongoexpress.${GAZELLE_DOMAIN}"                     false
-check_endpoint "Redpanda Console"             "http://redpanda-console.${GAZELLE_DOMAIN}"                 false
-check_endpoint "Minio Console"                "http://minio-console.${GAZELLE_DOMAIN}"                    false
-check_endpoint "Zeebe Operate"                "http://zeebe-operate.${GAZELLE_DOMAIN}"                    false
 check_endpoint "PHEE Bulk Processor"          "https://bulk-processor.${GAZELLE_DOMAIN}"                  false
 # Not critical: OpenSPP is optional and off by default, so it is often not deployed.
 check_endpoint "OpenSPP"                      "https://openspp.${GAZELLE_DOMAIN}/web/login"               false
-check_endpoint "PHEE Connector Bulk"          "https://connector-bulk.${GAZELLE_DOMAIN}"                  false
 check_endpoint "PHEE Mojaloop Connector"      "https://mojaloop.${GAZELLE_DOMAIN}"                        false
-check_endpoint "PHEE AMS Mifos Connector"     "https://ams-mifos.${GAZELLE_DOMAIN}"                       false
 check_endpoint "PHEE Channel GSMA"            "https://channel-gsma.${GAZELLE_DOMAIN}"                    false
-check_endpoint "Minio S3 API"                 "http://minio.${GAZELLE_DOMAIN}"                            false
-check_endpoint "PHEE Zeebe Ops"               "http://zeebeops.${GAZELLE_DOMAIN}"                         false
 check_endpoint "vNext FSPIOP API"             "http://fspiop.${GAZELLE_DOMAIN}"                           false
 
 echo ""
