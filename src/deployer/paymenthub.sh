@@ -211,15 +211,31 @@ deploy_ph_operator() {
   if [[ "$environment" == "local" || "$environment" == "mac" ]]; then
     localdev_enabled=true
   fi
+  # Components switched to local builds with localdev.py stay on them (GAZ-385): their saved overrides
+  # (config/cr/local/, gitignored) are merged in here and in generate_phee_crs, on local clusters only.
+  source "$RUN_DIR/src/utils/localdev/localdev-overrides.sh"
+  local use_overrides=false
+  localdev_overrides_active "$environment" && use_overrides=true
   log_step "Deploying PaymentHub operator"
-  sed "s/value: \"false\" # localdev-opt-in/value: \"$localdev_enabled\"/" "$deploy_dir/operator_deployment.yaml" \
-    | kubectl apply -n "$PH_NAMESPACE" -f - > /dev/null || { log_failed "Operator Deployment apply failed"; return 1; }
+  local op_rendered
+  op_rendered=$(mktemp /tmp/ph-operator.XXXXXX)
+  sed "s/value: \"false\" # localdev-opt-in/value: \"$localdev_enabled\"/" "$deploy_dir/operator_deployment.yaml" > "$op_rendered"
+  # the override's one-line notes are printed after the step's result, not inside its line
+  local localdev_notes
+  localdev_notes=$(mktemp /tmp/ph-localdev.XXXXXX)
+  if [[ "$use_overrides" == "true" ]]; then
+    localdev_apply_override "$op_rendered" > "${op_rendered}.out" 2> "$localdev_notes" && mv "${op_rendered}.out" "$op_rendered"
+  fi
+  kubectl apply -n "$PH_NAMESPACE" -f "$op_rendered" > /dev/null || { log_failed "Operator Deployment apply failed"; rm -f "$op_rendered" "$localdev_notes"; return 1; }
+  rm -f "$op_rendered"
 
   if ! kubectl rollout status deployment/paymenthub-ee-operator -n "$PH_NAMESPACE" --timeout=300s > /dev/null 2>&1; then
     log_failed "Operator pod did not start — check: kubectl logs deployment/paymenthub-ee-operator -n $PH_NAMESPACE"
+    rm -f "$localdev_notes"
     return 1
   fi
   log_ok
+  cat "$localdev_notes"
 
   # Apply CRs — the operator reconciles them once running.
   log_step "Applying PaymentHubDeployment CRs"
@@ -228,10 +244,12 @@ deploy_ph_operator() {
   mv "$cr_rendered" "${cr_rendered}.yaml"
   cr_rendered="${cr_rendered}.yaml"
   chmod 644 "$cr_rendered"
-  generate_phee_crs > "$cr_rendered"
-  kubectl apply -f "$cr_rendered" > /dev/null || { log_failed "CR apply failed"; rm -f "$cr_rendered"; return 1; }
+  generate_phee_crs "$use_overrides" > "$cr_rendered" 2> "$localdev_notes"
+  kubectl apply -f "$cr_rendered" > /dev/null || { log_failed "CR apply failed"; rm -f "$cr_rendered" "$localdev_notes"; return 1; }
   rm -f "$cr_rendered"
   log_ok
+  cat "$localdev_notes"
+  rm -f "$localdev_notes"
 }
 
 #------------------------------------------------------------------------------
@@ -240,9 +258,15 @@ deploy_ph_operator() {
 #              Gazelle domain substituted into all Ingress hostname fields
 #              (e.g. "channel.local" → "channel.mifos.gazelle.test").
 #              Reads the CR file and replaces .local hostnames with real domain.
+#              With "true" as $1, each CR that localdev.py saved an override for
+#              (config/cr/local/<name>.yaml, GAZ-385) gets it merged in, so that
+#              component deploys from its local build.
 #------------------------------------------------------------------------------
 generate_phee_crs() {
+  local use_overrides="${1:-false}"
   local cr_dir="$RUN_DIR/src/deployer/operators/paymenthub/config/cr"
+  local one
+  one=$(mktemp /tmp/ph-cr.XXXXXX)
   # Two substitutions per file:
   # 1. Replace "<prefix>.local" at end-of-line with "<prefix>.$GAZELLE_DOMAIN" for Ingress hosts.
   #    The $ anchor ensures cluster.local:9200 internal DNS refs are not touched.
@@ -251,8 +275,14 @@ generate_phee_crs() {
     echo "---"
     sed -e "s/\\.local$/.${GAZELLE_DOMAIN}/g" \
         -e "s/GAZELLE_DOMAIN/${GAZELLE_DOMAIN}/g" \
-        "$f"
+        "$f" > "$one"
+    if [[ "$use_overrides" == "true" ]]; then
+      localdev_apply_override "$one"
+    else
+      cat "$one"
+    fi
   done
+  rm -f "$one"
 }
 
 #------------------------------------------------------------------------------

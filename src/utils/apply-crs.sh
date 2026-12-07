@@ -38,9 +38,18 @@ Examples:
 CR files: src/deployer/operators/paymenthub/config/cr/*.yaml
 Config  : config/config.ini  (GAZELLE_DOMAIN, paymenthub.namespace)
 
+Local builds (GAZ-385): on a local cluster, a component that localdev.py
+switched to a local build has an override saved in
+src/deployer/operators/paymenthub/config/cr/local/<name>.yaml (gitignored).
+It is merged over the committed CR here, as in a full deploy, so the component
+stays on its build (one line per component says so). To apply the committed
+CRs alone: GAZELLE_LOCALDEV_OVERRIDES=false, or localdev_overrides = false
+under [kubernetes] in config/config.ini. Note that kubectl apply keeps a live
+spec.localDev the file doesn't mention: use localdev.py --restore to drop one.
+
 See also:
   src/utils/localdev/localdev.py --clean-backups   # remove stale localdev patch backups
-  src/utils/localdev/localdev.py --status          # show which components are locally patched
+  src/utils/localdev/localdev.py --status          # which components are on local builds, and which are saved
 EOF
 }
 
@@ -68,6 +77,13 @@ done
 
 CR_DIR="${RUN_DIR}/src/deployer/operators/paymenthub/config/cr"
 
+# localdev overrides (GAZ-385): only on a local cluster (k3s, or Colima on macOS)
+ENVIRONMENT=$(crudini --get "$CONFIG_FILE" kubernetes environment 2>/dev/null || echo "local")
+[[ "${ENVIRONMENT:-local}" == "local" && "$(uname -s)" == "Darwin" ]] && ENVIRONMENT=mac
+source "${RUN_DIR}/src/utils/localdev/localdev-overrides.sh"
+USE_OVERRIDES=false
+if localdev_overrides_active "${ENVIRONMENT:-local}"; then USE_OVERRIDES=true; fi
+
 echo "Applying PaymentHub CRs → ${GAZELLE_DOMAIN} (namespace: ${PH_NAMESPACE})"
 
 if ! kubectl get namespace "$PH_NAMESPACE" &>/dev/null; then
@@ -76,13 +92,18 @@ if ! kubectl get namespace "$PH_NAMESPACE" &>/dev/null; then
 fi
 
 TMP=$(mktemp /tmp/ph-crs.XXXXXX.yaml)
-trap 'rm -f "$TMP"' EXIT
-
+ONE=$(mktemp /tmp/ph-cr.XXXXXX)
+trap 'rm -f "$TMP" "$ONE"' EXIT
 for f in "$CR_DIR"/*.yaml; do
   echo "---"
   sed -e "s/\\.local$/.${GAZELLE_DOMAIN}/g" \
       -e "s/GAZELLE_DOMAIN/${GAZELLE_DOMAIN}/g" \
-      "$f"
+      "$f" > "$ONE"
+  if [[ "$USE_OVERRIDES" == "true" ]]; then
+    localdev_apply_override "$ONE"
+  else
+    cat "$ONE"
+  fi
 done > "$TMP"
 
 kubectl apply -f "$TMP"

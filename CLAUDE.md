@@ -64,7 +64,9 @@ src/utils/kibana-dashboard-setup.sh
 python src/utils/localdev/localdev.py
 python src/utils/localdev/localdev.py --restart --component <name>   # after rebuilding a JAR
 python src/utils/localdev/localdev.py --rebuild --component operationsui-react   # build the Ops UI dist/ and restore its env-config.js
+python src/utils/localdev/localdev.py --restore --component <name>   # back to the image
 ```
+Components switched to a local build stay on it across a redeploy: localdev.py saves each one in `src/deployer/operators/paymenthub/config/cr/local/<name>.yaml` (gitignored), and `./run.sh -m deploy` and `src/utils/apply-crs.sh` merge those files over the committed CRs on local clusters (`src/utils/localdev/localdev-overrides.sh`). `--restore` deletes the file; `--status` marks saved components with 💾. To deploy everything from images: `GAZELLE_LOCALDEV_OVERRIDES=false`, or `localdev_overrides = false` under `[kubernetes]` in `config/config.ini`.
 
 ### Logging
 Set `logging = true` in `config/config.ini` to write a full run log to `/tmp/gazelle-YYYYMMDD-HHMM.log`.

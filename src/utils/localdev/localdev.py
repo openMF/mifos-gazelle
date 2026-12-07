@@ -4,6 +4,10 @@ localdev.py - Runs PHEE components from local builds for local development
 Operator-managed components (PaymentHubDeployment CRs) get spec.localDev set on
 their CR, and the operator renders the hostPath Deployment (PHEE-455). Anything
 without a CR (the operator itself) has its live Deployment patched directly.
+Each switch is also saved as an override file in
+src/deployer/operators/paymenthub/config/cr/local/<name>.yaml (gitignored), which a
+full redeploy and apply-crs.sh merge back in, so the component stays on its build
+(GAZ-385, see localdev-overrides.sh). --restore deletes the file.
 Also handles checking out GitHub repositories for components
 """
 
@@ -571,6 +575,13 @@ class LocalDevPatcher:
                     cluster_col = f"📦 image {tag}"
                 else:
                     cluster_col = "not deployed"
+                saved = self._override_file(deploy_name).exists()
+                if saved and is_patched:
+                    cluster_col += "  💾"
+                elif saved:
+                    cluster_col += "  ⚠️  saved for redeploys, but not running locally"
+                elif is_patched:
+                    cluster_col += "  ⚠️  not saved: a redeploy puts the image back (re-run localdev.py --component)"
                 patchable_rows.append({'name': component, 'co': co_col, 'up': up_col,
                                        'cluster': cluster_col, 'is_patched': is_patched})
             else:
@@ -616,6 +627,7 @@ class LocalDevPatcher:
         print("  UPSTREAM  commits on upstream/<base_branch> missing from your branch, as of last fetch")
         print("  RUNNING   🔧 your build — (CR) via spec.localDev, (direct) patched Deployment;"
               "  📦 registry image")
+        print(f"            💾 saved, so a redeploy keeps it on your build ({self.OVERRIDE_DIR})")
 
         print(f"\n{'═' * W}\n")
 
@@ -731,8 +743,19 @@ class LocalDevPatcher:
         live_image = live_check.stdout.strip() if live_check.returncode == 0 else ''
         live_is_patched = 'temurin' in live_image
 
+        if live_is_patched and not backup_file.exists() and self._override_file(k8s_deploy_name).exists():
+            # a redeploy put it on the local build from its saved override; a backup now would be of the patch
+            print(f"\n⏭️  Skipping {component} - already on its local build (from {self._override_file(k8s_deploy_name)})")
+            print(f"  💡 --restore puts it back on its image")
+            return True
         if backup_file.exists() and live_is_patched:
             print(f"\n⏭️  Skipping {component} - already k8s-patched")
+            if not self._override_file(k8s_deploy_name).exists():
+                name_q = subprocess.run(['kubectl', 'get', 'deployment', k8s_deploy_name, '-n', k8s_namespace, '-o',
+                                         'jsonpath={.spec.template.spec.containers[0].name}'], capture_output=True, text=True)
+                self._save_override(k8s_deploy_name, 'deployment', hostpath, app_type, image=image,
+                                    mount_path='/usr/share/nginx/html' if app_type == 'webapp' else '',
+                                    container=name_q.stdout.strip())
             print(f"  ℹ️  Backup: {backup_file}")
             print(f"  💡 Use --restore first to re-patch")
             return True
@@ -845,11 +868,63 @@ class LocalDevPatcher:
             return False
 
         print(f"  ✅ Deployment patched — waiting for rollout...")
+        self._save_override(k8s_deploy_name, 'deployment', hostpath, app_type, image=image,
+                            mount_path='/usr/share/nginx/html' if app_type == 'webapp' else '',
+                            container=container.get('name', ''))
         subprocess.run(
             ['kubectl', 'rollout', 'status', 'deployment', k8s_deploy_name,
              '-n', k8s_namespace, '--timeout=120s']
         )
         return True
+
+    # ── Overrides that survive a redeploy (GAZ-385) ─────────────────────────────
+    # A full deploy (paymenthub.sh) and apply-crs.sh merge these files over the committed manifests
+    # (src/utils/localdev/localdev-overrides.sh), on local clusters only. The jar isn't saved: the
+    # newest boot jar in <hostPath>/build/libs is used at deploy time.
+
+    OVERRIDE_DIR = Path(__file__).resolve().parents[3] / 'src' / 'deployer' / 'operators' / 'paymenthub' / 'config' / 'cr' / 'local'
+
+    def _override_file(self, name: str) -> Path:
+        return self.OVERRIDE_DIR / f"{name}.yaml"
+
+    def _save_override(self, name: str, kind: str, hostpath: str, app_type: str,
+                       image: str = '', mount_path: str = '', container: str = '') -> None:
+        """Write the override for one component. kind: 'cr' (spec.localDev) or 'deployment' (the operator)."""
+        import json as _json
+        q = _json.dumps   # a JSON string is a valid YAML scalar, whatever the path holds
+        lines = [
+            f"# Written by localdev.py (GAZ-385): {name} runs from a local build, and a redeploy keeps it there.",
+            "# Not committed. `localdev.py --restore --component <name>` deletes it; a redeploy then uses the image.",
+            f"# localdev-hostpath: {hostpath}",
+            f"# localdev-app-type: {app_type}",
+            f"# localdev-kind: {kind}",
+        ]
+        if kind == 'cr':
+            lines += ["spec:", "  localDev:", "    enabled: true", f"    hostPath: {q(hostpath)}"]
+            if image:
+                lines.append(f"    image: {q(image)}")
+            if mount_path:
+                lines.append(f"    mountPath: {q(mount_path)}")
+        else:
+            mount = mount_path or '/app'
+            lines.insert(5, f"# localdev-container: {container}")
+            lines += ["metadata:", "  annotations:", "    localdev.gazelle.mifos.io/patched: \"true\"",
+                      "spec:", "  template:", "    spec:", "      containers:", f"        - name: {q(container)}"]
+            if image and app_type == 'springboot':
+                lines.append(f"          image: {q(image)}")
+            lines += ["          volumeMounts:", "            - name: local-code", f"              mountPath: {q(mount)}",
+                      "      volumes:", "        - name: local-code", "          hostPath:",
+                      f"            path: {q(hostpath)}", "            type: Directory"]
+        path = self._override_file(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n")
+        print(f"  💾 Saved for redeploys: {path}")
+
+    def _drop_override(self, name: str) -> None:
+        path = self._override_file(name)
+        if path.exists():
+            path.unlink()
+            print(f"  🗑  Removed {path}: a redeploy now uses the image")
 
     # ── Operator-managed components: spec.localDev on the CR (PHEE-455) ──────────
 
@@ -935,6 +1010,8 @@ class LocalDevPatcher:
             print(f"  ❌ kubectl patch failed: {result.stderr.strip()}")
             return False
         print(f"  ✅ spec.localDev set — waiting for the operator...")
+        self._save_override(name, 'cr', hostpath, app_type, image=local_dev.get('image', ''),
+                            mount_path=local_dev.get('mountPath', ''))
         self._wait_for_operator(name, namespace, want_local=True)
         # The operator re-renders the whole Deployment, so an earlier direct patch is gone.
         old_backup = Path.home() / '.localdev-backups' / f"{component}-deployment.json"
@@ -955,6 +1032,7 @@ class LocalDevPatcher:
             if (Path.home() / '.localdev-backups' / f"{component}-deployment.json").exists():
                 return self._restore_k8s_deployment(component)   # patched directly before PHEE-455
             print(f"⏭️  {component}: spec.localDev not set — already on its image")
+            self._drop_override(name)
             return True
         result = self._kubectl('patch', self.CR_KIND, name, '-n', namespace, '--type', 'merge',
                                '-p', '{"spec":{"localDev":null}}')
@@ -962,6 +1040,7 @@ class LocalDevPatcher:
             print(f"  ❌ kubectl patch failed: {result.stderr.strip()}")
             return False
         print(f"✅ Removed spec.localDev from {component} — waiting for the operator...")
+        self._drop_override(name)
         self._wait_for_operator(name, namespace, want_local=False)
         return True
 
@@ -1102,7 +1181,10 @@ class LocalDevPatcher:
         backup_file = backup_dir / f"{component}-deployment.json"
 
         if not backup_file.exists():
+            if k8s_deploy_name == self.OPERATOR_DEPLOYMENT:
+                return self._restore_operator_from_manifest(k8s_namespace)
             print(f"❌ No k8s backup found for {component}: {backup_file}")
+            self._drop_override(k8s_deploy_name)
             return False
 
         with open(backup_file, 'r') as f:
@@ -1123,10 +1205,26 @@ class LocalDevPatcher:
 
         backup_file.unlink()
         print(f"✅ Restored {component} k8s deployment — waiting for rollout...")
+        self._drop_override(k8s_deploy_name)
         subprocess.run(
             ['kubectl', 'rollout', 'status', 'deployment', k8s_deploy_name,
              '-n', k8s_namespace, '--timeout=120s']
         )
+        return True
+
+    def _restore_operator_from_manifest(self, namespace: str) -> bool:
+        """The operator came up on its local build from a redeploy (no backup): apply its committed manifest."""
+        manifest = Path(__file__).resolve().parents[3] / 'src' / 'deployer' / 'operators' / 'paymenthub' / 'operator_deployment.yaml'
+        text = manifest.read_text().replace('value: "false" # localdev-opt-in', 'value: "true" # localdev-opt-in')
+        # replace, not apply: apply would keep the hostPath volume and command it doesn't mention
+        result = subprocess.run(['kubectl', 'replace', '-n', namespace, '-f', '-'], input=text, capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f"  ❌ kubectl replace failed: {result.stderr.strip()}")
+            return False
+        print(f"✅ Restored the operator from {manifest} — waiting for rollout...")
+        self._drop_override(self.OPERATOR_DEPLOYMENT)
+        subprocess.run(['kubectl', 'rollout', 'status', 'deployment', self.OPERATOR_DEPLOYMENT,
+                        '-n', namespace, '--timeout=120s'])
         return True
 
     def restore_deployment(self, component: str) -> bool:
