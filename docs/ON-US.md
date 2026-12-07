@@ -1,6 +1,6 @@
 # On-us payments and the closed-loop bank
 
-How Mifos Gazelle routes a payment between its three banks (GAZ-381, PHEE-488/489). This replaces the earlier "closedloop" demo, in which redbank paid bluebank's customers through mock-payment-schema and no money moved.
+How Mifos Gazelle routes a payment between its three banks (GAZ-381, PHEE-486). This replaces the earlier "closedloop" demo, in which redbank paid bluebank's customers through mock-payment-schema and no money moved.
 
 ## The rule
 
@@ -39,7 +39,7 @@ src/utils/make-payment.sh -t redbank -d bluebank -a 5      # accepted, then refu
 
 ## Batches
 
-- **`CLOSEDLOOP` in a batch file** is a deprecated alias of `MOJALOOP`: each row goes to the payer bank's flow, which decides on-us or off-us per row. The closed-loop CSV (`bulk-gazelle-closedloop-4.csv`) pays redbank's own customers.
+- **`CLOSEDLOOP` in a batch file** never goes through the switch. The batch is split by payee bank, and each contracted bank pays its own customers on-us from the programme's account there. This is being reworked under PHEE-486. The closed-loop CSV (`bulk-gazelle-closedloop-4.csv`) pays redbank's own customers.
 - **GovStack batches** take the payee's bank from identity-account-mapper. Each payer registers the customers it pays:
   - greenbank registers its own and bluebank's;
   - redbank registers only its own.
@@ -51,10 +51,10 @@ src/utils/make-payment.sh -t redbank -d bluebank -a 5      # accepted, then refu
 
 | Component | Branch / change |
 |---|---|
-| connector-ams-mifosx | the `onus-transfer` worker (PHEE-488); all three tenants configured, redbank `closed-loop`, the tenants' time zone |
+| connector-ams-mifosx | the `onus-transfer` worker (PHEE-486); all three tenants configured, redbank `closed-loop`, the tenants' time zone |
 | connector-channel | greenbank, redbank and bluebank run `PayerFundTransfer` (CR `SPRING_APPLICATION_JSON`) |
 | connector-mojaloop | ILP addresses of any length (PHEE-502), so banks other than bluebank can receive through the switch |
-| bulk-processor | CLOSEDLOOP per transfer (PHEE-489); rejected payees in the callback (PHEE-542) |
+| bulk-processor | rejected payees in the callback (PHEE-542) |
 | importer, bff | rejected payees counted in the batch's figures (PHEE-542) |
 
 The data loader also:

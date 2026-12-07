@@ -6,7 +6,7 @@
     </bpmn:startEvent>
     <bpmn:sequenceFlow id="Flow_ToOnUs" sourceRef="StartEvent_InitTransfer" targetRef="Task_OnUsTransfer" />
     <bpmn:serviceTask id="Task_OnUsTransfer" name="On-us transfer (payee at the payer's bank)" implementation="##WebService">
-      <bpmn:documentation>GAZ-381 / PHEE-488: the payer's own bank first. One atomic Fineract account transfer when the payee is a customer of the payer's bank; otherwise the payment goes through the switch, unless the bank is closed-loop (connector-ams-mifosx onus-transfer worker).</bpmn:documentation>
+      <bpmn:documentation>GAZ-381 / PHEE-486: the payer's own bank first. One atomic Fineract account transfer when the payee is a customer of the payer's bank; otherwise the payment goes through the switch, unless the bank is closed-loop (connector-ams-mifosx onus-transfer worker).</bpmn:documentation>
       <bpmn:extensionElements>
         <zeebe:taskDefinition type="onus-transfer-DFSPID" />
       </bpmn:extensionElements>

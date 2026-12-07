@@ -393,7 +393,7 @@ def ensure_office(headers, name, opening_date_str):
 def register_account_number(headers, account_id):
     """Registers the savings account's number as a Fineract interop identifier of type ACCOUNT_ID,
     so a payee can be addressed by account number as well as by MSISDN: the payer bank's own
-    payee lookup (on-us, PHEE-488) and connector-ams-mifosx find it. Idempotent: Fineract answers
+    payee lookup (on-us, PHEE-486) and connector-ams-mifosx find it. Idempotent: Fineract answers
     an identifier that already exists with 403, which counts as done."""
     savings = make_api_request("GET", f"{SAVINGS_API_URL}/{account_id}", headers) or {}
     account_no, external_id = savings.get("accountNo"), savings.get("externalId")
