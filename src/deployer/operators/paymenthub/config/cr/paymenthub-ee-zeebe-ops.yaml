@@ -8,7 +8,9 @@ spec:
   rbacEnabled: false
   secretEnabled: false
   configMapEnabled: false
-  ingressEnabled: true
+  # No ingress (GAZ-387, as GAZ-366 did for account-mapper): zeebe-ops deploys BPMNs and changes running workflows, with no authentication. Gazelle deploys the BPMNs through kubectl port-forward (paymenthub.sh deploy_bpmns).
+  # Set true only on a private dev cluster.
+  ingressEnabled: false
   volMount:
     enabled: false
   replicas: 1
@@ -19,7 +21,7 @@ spec:
   # own comment ("8080 actuator/management, 5000 Camel REST API"): main port
   # 5000, actuator on a separate 8080 — matches existing containerPort/probes
   # exactly, no other fields need to change.
-  image: docker.io/openmf/paymenthub-ee-zeebe-ops:dev-a73fb76
+  image: docker.io/openmf/paymenthub-ee-zeebe-ops:dev-286ea05
   containerPort: 5000
   resources:
     limits:

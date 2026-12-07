@@ -10,16 +10,18 @@ spec:
   rbacEnabled: false
   secretEnabled: false
   configMapEnabled: false
-  ingressEnabled: true
+  # No ingress (GAZ-387, as GAZ-366 did for account-mapper): the AMS connector is called by Payment Hub in-cluster only, and has no authentication.
+  # Set true only on a private dev cluster.
+  ingressEnabled: false
   initContainerEnabled: true
   volMount:
     enabled: true
     name: ph-ee-config
   replicas: 1
   # Migrated to paymenthub-ee-connector-ams-mifosx (Java 21/Spring Boot 3.4).
-  # Main port unchanged (5000); the old 7070 "http" port no longer exists —
-  # confirmed via `docker inspect` (single EXPOSE 5000).
-  image: docker.io/openmf/paymenthub-ee-connector-ams-mifosx:dev-22b08bf
+  # The connector's API is on 5000 (the only port the image EXPOSEs). 7070 is its built-in Fineract stub
+  # (server.port, under /fineract), used only with ams.local.enabled=false; it isn't exposed.
+  image: docker.io/openmf/paymenthub-ee-connector-ams-mifosx:dev-bf91d06
   containerPort: 5000
   resources:
     limits:

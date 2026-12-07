@@ -14,7 +14,7 @@ spec:
   # topology unchanged: the app's real listen port is still 8443 (confirmed
   # live — Docker `EXPOSE 5000` in the image was misleading/unused; Tomcat
   # logs "initialized with port 8443" on boot).
-  image: docker.io/openmf/paymenthub-ee-bulk-processor:dev-0aca2f8
+  image: docker.io/openmf/paymenthub-ee-bulk-processor:dev-9d1332f
   containerPort: 8443
   resources:
     limits:
@@ -90,12 +90,17 @@ spec:
       value: "false"
     - name: CAMEL_DISABLE_SSL
       value: "true"
+    # The BFF user bulk-processor takes an operations token as (password grant, for the batch summary and
+    # aggregate calls). bulk-processor ships no default for these any more (PHEE-515); this is the
+    # BFF's demo user.
+    - name: OPERATIONS_APP_USERNAME
+      value: "mifos"
+    - name: OPERATIONS_APP_PASSWORD
+      value: "password"
     - name: OPERATIONS_APP_CONTACTPOINT
       value: "http://paymenthub-ee-bff:80"
     - name: OPERATIONS_APP_ENDPOINTS_BATCH_TRANSACTION
       value: "/api/v1/batch/transactions"
-    - name: IDENTITY_MAPPER_CONTACTPOINT
-      value: ""
     - name: APPLICATION_BUCKET_NAME
       value: "paymenthub-ee"
     - name: CLOUD_AWS_S3BASEURL
@@ -115,17 +120,6 @@ spec:
         secretKeyRef:
           name: paymenthub-ee-connector-bulk-secret
           key: aws-secret-key
-    - name: FINERACT_DATASOURCE_CORE_USERNAME
-      value: "mifos"
-    - name: FINERACT_DATASOURCE_CORE_PASSWORD
-      valueFrom:
-        secretKeyRef:
-          name: paymenthub-ee-bff-secret
-          key: database-password
-    - name: FINERACT_DATASOURCE_CORE_HOST
-      value: "operationsmysql"
-    - name: FINERACT_DATASOURCE_CORE_PORT
-      value: "3306"
     - name: BULK_PROCESSOR_CALLBACK_URL
       value: "http://paymenthub-ee-bulk-processor:80/authorization/callback"
     - name: CONFIG_PARTYLOOKUP_ENABLE
@@ -134,10 +128,10 @@ spec:
       value: "false"
     - name: CONFIG_ORDERING_ENABLE
       value: "false"
+    # Empty, this overrode the default and failed bulk-processor's start-up check as soon as ordering was on
+    # (GAZ-386). Ordering stays off until an image with PHEE-507 is pinned (ordering failed every batch before it).
     - name: CONFIG_ORDERING_FIELD
-      value: ""
-    - name: CHANNEL_HOSTNAME
-      value: "http://paymenthub-ee-connector-channel:8443"
+      value: "payerIdentifier"
     - name: CONFIG_SPLITTING_ENABLE
       value: "true"
     # SplittingRoute.java (non-GovStack path) skips sub-batch creation entirely --
@@ -157,9 +151,12 @@ spec:
       value: "false"
     - name: CONFIG_COMPLETION_THRESHOLD_CHECK_ENABLE
       value: "true"
-    - name: CONFIG_COMPLETION_THRESHOLD_CHECK_COMPLETION_RATE
+    # config.completion-threshold-check.completion-threshold: the old name (..._COMPLETION_RATE) set nothing, and
+    # only seemed to work because 95 is the default (PHEE-547)
+    - name: CONFIG_COMPLETION_THRESHOLD_CHECK_COMPLETION_THRESHOLD
       value: "95"
-    - name: DEDUPLICATION_ENABLED
+    # config.deduplication.enabled (DEDUPLICATION_ENABLED set nothing; true is also the default)
+    - name: CONFIG_DEDUPLICATION_ENABLED
       value: "true"
     - name: LOGGING_LEVEL_ROOT
       value: "INFO"

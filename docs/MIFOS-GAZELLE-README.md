@@ -163,17 +163,25 @@ Once `kubectl get pods -A` or `~/local/bin/k9s` shows all pods running:
 | Console | URL | Login |
 |---------|-----|-------|
 | Operations Web | https://ops.mifos.gazelle.test | — |
-| Zeebe Operate (BPMN monitor) | https://zeebe-operate.mifos.gazelle.test | demo / demo |
-| MinIO Console (object storage) | https://minio-console.mifos.gazelle.test | root / password |
-| Kibana (payment dashboards) | https://kibana.mifos.gazelle.test | — |
+| Zeebe Operate (BPMN monitor) | https://zeebe-operate.mifos.gazelle.test | console login*, then demo / demo |
+| MinIO Console (object storage) | https://minio-console.mifos.gazelle.test | console login*, then root / password |
+| Kibana (payment dashboards) | https://kibana.mifos.gazelle.test | console login* |
 
 **Mojaloop vNext**
 
 | Console | URL | Login |
 |---------|-----|-------|
 | vNext Admin UI | https://vnextadmin.mifos.gazelle.test | admin / superMegaPass |
-| Redpanda Console (Kafka UI) | https://redpanda-console.mifos.gazelle.test | — |
-| Mongo Express (MongoDB browser) | https://mongoexpress.mifos.gazelle.test | — |
+| Redpanda Console (Kafka UI) | https://redpanda-console.mifos.gazelle.test | console login* |
+| Mongo Express (MongoDB browser) | https://mongoexpress.mifos.gazelle.test | console login* |
+
+\* **Console login.** The consoles that show payment data, or can change it, sit behind a browser login (NGINX basic auth), so they aren't open to anyone who can reach the cluster's ingress. That covers Zeebe Operate, MinIO, Kibana, Elasticsearch, Redpanda and Mongo Express. The user is `console_username` in `config/config.ini` (`admin`). The password is `console_password`; when it's empty, one is generated on the first deploy. Read it with:
+
+```bash
+kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.password}' | base64 -d
+```
+
+**Not published:** the Zeebe gateway, zeebe-ops, the MinIO S3 API, connector-bulk, the AMS connector and account-mapper have no ingress, because they have no authentication of their own. Reach them with `kubectl port-forward`, for example `kubectl port-forward -n paymenthub svc/paymenthub-ee-zeebe-ops 8090:80`. Gazelle deploys its BPMNs that way.
 
 ---
 

@@ -41,5 +41,3 @@ spec:
       value: "bb,tenants"
     - name: ZEEBE_BROKER_CONTACTPOINT
       value: "paymenthub-infra-zeebe-gateway:26500"
-    - name: DFSPIDS
-      value: "greenbank,redbank,bluebank"
