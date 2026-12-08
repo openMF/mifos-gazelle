@@ -62,16 +62,20 @@ EOF
 
 #------------------------------------------------------------------------------
 # Function: check_nginx_running
-# Description: Returns 0 if the NGINX ingress pod is running, 1 otherwise.
+# Description: Returns 0 if the ingress-nginx Helm release is deployed and its
+#              controller has a Ready pod, 1 otherwise. A pod that is Running
+#              but not Ready, or a release Helm marked failed (whose post-install
+#              hook never wrote the admission webhook's caBundle), is not enough.
 #------------------------------------------------------------------------------
 check_nginx_running() {
-    local nginx_pod_name pod_status
-    nginx_pod_name=$(kubectl get pods -n default --no-headers -o custom-columns=":metadata.name" 2>/dev/null | grep nginx | head -n 1)
-    if [ -z "$nginx_pod_name" ]; then
+    local release_status ready_replicas
+    release_status=$(helm status ingress-nginx -n default 2>/dev/null | awk '/^STATUS:/ {print $2}')
+    if [[ "$release_status" != "deployed" ]]; then
         return 1
     fi
-    pod_status=$(kubectl get pod -n default "$nginx_pod_name" -o jsonpath='{.status.phase}' 2>/dev/null)
-    if [[ "$pod_status" == "Running" ]]; then
+    ready_replicas=$(kubectl get deployment ingress-nginx-controller -n default \
+        -o jsonpath='{.status.readyReplicas}' 2>/dev/null)
+    if [[ "${ready_replicas:-0}" -ge 1 ]]; then
         return 0
     else
         return 1
@@ -168,21 +172,32 @@ log_step "Check and load Helm repositories"
 }
 
 #------------------------------------------------------------------------------
-# Description: Install NGINX ingress controller in a local cluster using Helm 
-#              if not already installed. Wait for it to be running.   
-#------------------------------------------------------------------------------ 
+# Description: Install NGINX ingress controller in a local cluster using Helm
+#              if not already installed. Wait for it to be Ready, and fail with
+#              Helm's own error if the install fails or times out.
+#------------------------------------------------------------------------------
 install_nginx_local_cluster() {
     log_step "Installing NGINX ingress controller"
-    if ! check_nginx_running; then
-        helm delete ingress-nginx -n default > /dev/null 2>&1 || true
-        helm install --wait --timeout 1200s ingress-nginx ingress-nginx \
-            --repo https://kubernetes.github.io/ingress-nginx \
-            -n default -f "$NGINX_VALUES_FILE" > /dev/null 2>&1
+    if check_nginx_running; then
+        log_ok
+        return 0
     fi
-    if check_nginx_running; then 
+
+    local helm_output
+    helm delete ingress-nginx -n default > /dev/null 2>&1 || true
+    if ! helm_output=$(helm install --wait --timeout 1200s ingress-nginx ingress-nginx \
+            --repo https://kubernetes.github.io/ingress-nginx \
+            -n default -f "$NGINX_VALUES_FILE" 2>&1); then
+        log_failed "Helm install of NGINX ingress controller failed:"
+        echo "$helm_output" | tail -n 20 | sed 's/^/         /'
+        exit 1
+    fi
+
+    if check_nginx_running; then
         log_ok
     else
-        log_failed "Helm install of NGINX ingress controller failed, pod is not running"
+        log_failed "NGINX ingress controller is not Ready after the Helm install"
+        kubectl get pods -n default -l app.kubernetes.io/name=ingress-nginx 2>&1 | sed 's/^/         /'
         exit 1
     fi
 }
