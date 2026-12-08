@@ -4,11 +4,14 @@ verify-batches.py
 
 Submits and verifies bulk batch scenarios via the operations-app REST API.
 
-Default: all 4 non-Mastercard scenarios.
+Default: all 5 non-Mastercard scenarios.
   1. Mojaloop  / Non-GovStack  (tenant: greenbank)
   2. Closedloop / Non-GovStack  (tenant: redbank)
   3. Mojaloop  / GovStack       (tenant: greenbank --govstack)
   4. Closedloop / GovStack       (tenant: redbank   --govstack)
+  5. Programme / Closedloop at redbank (tenant: greenbank --govstack, programme SocialWelfare):
+     greenbank's programme pays redbank's customers; the rows are handed to redbank and paid
+     there on-us from the programme's account at redbank (PHEE-486, GAZ-381)
 
 Usage:
   ./verify-batches.py                    # uses config/config.ini (project default)
@@ -96,6 +99,19 @@ SCENARIOS = [
         "tenant":   "redbank",
         "govstack": True,
     },
+    {
+        # The same redbank payees, now paid by greenbank's programme: the payer columns are replaced
+        # by the programme's account (bulk-processor's budget-account.*), the CLOSEDLOOP rows are
+        # handed to redbank, checked there (payee accounts, the programme's funds) and paid on-us.
+        # Results are read from greenbank, where the programme batch was submitted.
+        "name":                    "Programme / Closedloop at redbank",
+        "csv":                     CLOSEDLOOP_CSV,
+        "tenant":                  "greenbank",
+        "govstack":                True,
+        "registering_institution": "greenbank",
+        "program":                 "SocialWelfare",
+        "stall_timeout":           180,   # two flows: the programme batch, then redbank's crediting batch
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -132,8 +148,8 @@ def submit_scenario(scenario, config_path):
             config_path=config_path,
             tenant=scenario["tenant"],
             govstack=scenario["govstack"],
-            registering_institution=None,
-            program=None,
+            registering_institution=scenario.get("registering_institution"),
+            program=scenario.get("program"),
             secret_key=DEFAULT_SECRET_KEY,
             debug=False,
             show_curl=False,
@@ -500,11 +516,14 @@ def main():
         description="Submit and verify bulk batch scenarios",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Scenarios (default: all 4):
+Scenarios (default: all 5):
   1. Mojaloop  / Non-GovStack  --tenant greenbank
   2. Closedloop / Non-GovStack  --tenant redbank
   3. Mojaloop  / GovStack       --tenant greenbank --govstack
   4. Closedloop / GovStack       --tenant redbank   --govstack
+  5. Programme / Closedloop at redbank
+                               --tenant greenbank --govstack --registering-institution greenbank
+                               --program SocialWelfare
 
 Prerequisites for GovStack scenarios:
   identity-account-mapper must be populated — run:

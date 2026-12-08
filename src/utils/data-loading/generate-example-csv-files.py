@@ -13,6 +13,9 @@ import requests
 import urllib3
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from programme_accounts import is_programme_account  # noqa: E402
+
 # Disable SSL warnings for local development
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -72,7 +75,8 @@ def query_mifos_clients(tenant, limit=10, username="mifos", password="password",
                 'msisdn': item.get('mobileNo', ''),
                 'account': item.get('accountNo', str(item['id']))
             }
-            if client['msisdn']:  # Only include clients with phone numbers
+            # Only clients with phone numbers; the programme's accounts are never paid or paying here
+            if client['msisdn'] and not is_programme_account(client['msisdn']):
                 clients.append(client)
 
         print(f"✓ Found {len(clients)} clients in {tenant}", file=sys.stderr)

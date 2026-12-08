@@ -19,6 +19,8 @@ import urllib3
 # account_mapper.py sits next to this file; the OpenSPP scripts load this file from elsewhere
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from account_mapper import account_mapper_url  # noqa: E402
+from programme_accounts import (PROGRAMME_ACCOUNTS, PROGRAMME_BANK, PROGRAMME_DEPOSIT,  # noqa: E402
+                                PROGRAMME_NAME, is_programme_account)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -47,11 +49,13 @@ DEMO_MSISDNS = {
 CLOSED_LOOP_TENANTS = {"redbank"}
 # Which payer institutions register each bank's customers as G2P beneficiaries in
 # identity-account-mapper. greenbank pays its own customers (on-us) and bluebank's
-# (off-us, through Mojaloop); redbank pays only its own.
+# (off-us, through Mojaloop). greenbank's programme also pays redbank's customers: those
+# rows are handed to redbank and paid there, on-us, from the programme's account at redbank
+# (PHEE-486; programme_accounts.py). redbank's own batches pay its own customers.
 BENEFICIARY_REGISTRARS = {
     "greenbank": ["greenbank"],
     "bluebank": ["greenbank"],
-    "redbank": ["redbank"],
+    "redbank": ["redbank", PROGRAMME_BANK],
 }
 # A second branch (Fineract office) per tenant, and how many of the tenant's last
 # clients are opened there: on-us payments between branches of one bank.
@@ -321,6 +325,8 @@ def get_clients_from_mifos(headers, tenant):
     clients = []
     if data and 'pageItems' in data:
         for client in data['pageItems']:
+            if is_programme_account(client.get('mobileNo')):
+                continue
             clients.append({
                 'client_id': client.get('id'),
                 'name': client.get('displayName'),
@@ -720,6 +726,58 @@ def register_beneficiary_with_identity_mapper(tenant_id, mobile_number, account_
         return False
 
 # ----------------------------------------------------------------------
+# The programme's accounts (GAZ-381, PHEE-486)
+# ----------------------------------------------------------------------
+def ensure_programme_account(tenant_id, mobile):
+    """Opens and funds the programme's account at a bank, once. A programme batch's rows are paid
+    from it (bulk-processor's budget-account.*), and its balance is what the funds check reads
+    before rows are handed to the bank. Registered as an interop party, so the bank's
+    connector-ams-mifosx finds it by MSISDN; never registered as a beneficiary."""
+    headers = HEADERS.copy()
+    headers["Fineract-Platform-TenantId"] = tenant_id
+    existing = check_client_exists_by_mobile(headers, mobile)
+    if existing and get_savings_accounts_for_client(headers, existing['client_id']):
+        print(f"✓ {tenant_id}: programme account {mobile} already exists", file=sys.stderr)
+        return True
+    if existing:
+        print(f"✗ {tenant_id}: client {mobile} exists with no savings account; fix it by hand", file=sys.stderr)
+        return False
+    product_id = create_savings_product(headers, f"{tenant_id}-savings")
+    if not product_id:
+        return False
+    today = datetime.datetime.now().strftime(DATE_FORMAT)
+    payload = {
+        "officeId": 1,
+        "legalFormId": 1,
+        "firstname": PROGRAMME_NAME,
+        "lastname": "Programme",
+        "submittedOnDate": today,
+        "dateFormat": PAYLOAD_DATE_FORMAT_LITERAL,
+        "locale": LOCALE,
+        "active": True,
+        "activationDate": today,
+        "mobileNo": mobile,
+    }
+    resp = make_api_request("POST", CLIENTS_API_URL, headers, json_data=payload)
+    client_id = resp.get("clientId") if resp else None
+    if not client_id:
+        print(f"✗ {tenant_id}: programme client {mobile} not created", file=sys.stderr)
+        return False
+    acct_id, ext_id = create_savings_account(headers, client_id, product_id, LOCALE, today)
+    if not (acct_id
+            and approve_savings_account(API_BASE_URL, headers, acct_id, today)
+            and activate_savings_account(API_BASE_URL, headers, acct_id, today)
+            and make_deposit(API_BASE_URL, headers, acct_id, PROGRAMME_DEPOSIT, today)
+            and register_interop_party(headers, client_id, ext_id, mobile)):
+        print(f"✗ {tenant_id}: programme account {mobile} not fully set up (client {client_id})", file=sys.stderr)
+        return False
+    register_account_number(headers, acct_id)
+    print(f"✓ {tenant_id}: programme account {mobile} opened with {PROGRAMME_DEPOSIT:.2f} {PRODUCT_CURRENCY_CODE}",
+          file=sys.stderr)
+    return True
+
+
+# ----------------------------------------------------------------------
 # Config / URL setup
 # ----------------------------------------------------------------------
 def load_config(config_file):
@@ -799,6 +857,12 @@ if __name__ == "__main__":
 
         expected = sum(len(BENEFICIARY_REGISTRARS.get(c['tenant'], [])) for c in all_clients)
         print(f"\nRegistered {mapper_success_count}/{expected} beneficiary records with identity-account-mapper", file=sys.stderr)
+
+        missing = [t for t in PROGRAMME_ACCOUNTS
+                   if not ensure_programme_account(t, PROGRAMME_ACCOUNTS[t])]
+        if missing:
+            print(f"ERROR: Programme account not set up at: {', '.join(missing)}", file=sys.stderr)
+            sys.exit(1)
 
         print("\n✓ Regeneration complete!", file=sys.stderr)
         sys.exit(0)
@@ -1017,6 +1081,14 @@ if __name__ == "__main__":
         print(f"\n{'='*60}", file=sys.stderr)
         print(f"ERROR: Failed to process {len(failed_tenants)} tenant(s): {', '.join(failed_tenants)}", file=sys.stderr)
         print(f"{'='*60}", file=sys.stderr)
+        sys.exit(1)
+
+    # ----- the programme's accounts -----
+    print("\n=== Programme accounts ===", file=sys.stderr)
+    missing = [t for t in PROGRAMME_ACCOUNTS
+               if not ensure_programme_account(t, PROGRAMME_ACCOUNTS[t])]
+    if missing:
+        print(f"ERROR: Programme account not set up at: {', '.join(missing)}", file=sys.stderr)
         sys.exit(1)
 
     print("\n✓ All tenants processed successfully.", file=sys.stderr)

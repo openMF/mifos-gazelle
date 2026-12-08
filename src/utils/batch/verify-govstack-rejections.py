@@ -42,15 +42,18 @@ def _load(name, path):
 _utils = _load("batch_utils", _SCRIPT_DIR / "batch_utils.py")
 _submit = _load("submit_batch", _SCRIPT_DIR / "submit-batch.py")
 _verify = _load("verify_batches", _SCRIPT_DIR / "verify-batches.py")
+_programme = _load("programme_accounts", _SCRIPT_DIR.parent / "data-loading" / "programme_accounts.py")
 
 
 def own_customers(domain, tenant):
-    """The tenant's clients' numbers: the first is the payer, the rest are payees."""
+    """The tenant's customers' numbers (not the programme's account): the first is the payer, the rest
+    are payees."""
     import requests
     r = requests.get(f"http://mifos.{domain}/fineract-provider/api/v1/clients", params={"limit": 20},
                      headers={"Fineract-Platform-TenantId": tenant}, auth=("mifos", "password"), timeout=30)
     r.raise_for_status()
-    return [c["mobileNo"] for c in r.json().get("pageItems", []) if c.get("mobileNo")]
+    return [c["mobileNo"] for c in r.json().get("pageItems", [])
+            if c.get("mobileNo") and not _programme.is_programme_account(c["mobileNo"])]
 
 
 def write_csv(payer, payees):

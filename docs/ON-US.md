@@ -39,9 +39,26 @@ src/utils/make-payment.sh -t redbank -d bluebank -a 5      # accepted, then refu
 
 ## Batches
 
-- **`CLOSEDLOOP` in a batch file** never goes through the switch. The batch is split by payee bank, and each contracted bank pays its own customers on-us from the programme's account there. This is being reworked under PHEE-486. The closed-loop CSV (`bulk-gazelle-closedloop-4.csv`) pays redbank's own customers.
+- **`CLOSEDLOOP` in a batch file** never goes through the switch. Submitted by redbank, `bulk-gazelle-closedloop-4.csv` pays redbank's own customers on-us.
+- **A government programme's batch** (PHEE-486) is submitted to the programme's bank, greenbank, with `X-Registering-Institution-ID: greenbank` and `X-Program-ID: SocialWelfare`:
+  - every row is paid from the programme's account, not the payer in the file;
+  - its `CLOSEDLOOP` rows are split by the payee's bank and handed to that bank (redbank), which pays them on-us from the programme's account there;
+  - before the hand-off, greenbank's bulk-processor asks redbank's connector-ams-mifosx whether each payee's account is open and whether the programme's account there covers the rows. A payee without a usable account is left out (`AC01`/`AC04`/`AC06`); a programme that can't cover the rows has the whole hand-off refused (`AM04`); both count as failed in the programme batch.
+  - The programme batch on greenbank shows every row's outcome, including the rows redbank paid.
+
+  | Programme account | Bank | Opening balance |
+  |---|---|---|
+  | `0413509790` | greenbank | 100,000.00 USD |
+  | `0423509790` | redbank | 100,000.00 USD |
+
+  The data loader opens them (`src/utils/data-loading/programme_accounts.py`); bulk-processor's CR names them (`BUDGETACCOUNT_*`). They are never registered as beneficiaries, and the sample CSVs never pay them.
+
+  ```bash
+  src/utils/batch/submit-batch.py -f src/utils/batch/bulk-gazelle-closedloop-4.csv --tenant greenbank \
+      --govstack --registering-institution greenbank --program SocialWelfare
+  ```
 - **GovStack batches** take the payee's bank from identity-account-mapper. Each payer registers the customers it pays:
-  - greenbank registers its own and bluebank's;
+  - greenbank registers its own, bluebank's, and redbank's (for the programme);
   - redbank registers only its own.
 - **A payee the mapper doesn't know** is left out and the rest are paid. It counts as a failed transaction in the batch's figures, and the batch status push to the source lists it (`numberOfFailedCases`, `failedAccountLookups` with `RJCT` / `AC03`). `src/utils/batch/verify-govstack-rejections.py` checks all of this.
 - **Batch authorization** is switched off in Gazelle until the payer bank authorizes batches itself (PHEE-493).
@@ -54,8 +71,9 @@ src/utils/make-payment.sh -t redbank -d bluebank -a 5      # accepted, then refu
 | connector-ams-mifosx | the `onus-transfer` worker (PHEE-486); all three tenants configured, redbank `closed-loop`, the tenants' time zone |
 | connector-channel | greenbank, redbank and bluebank run `PayerFundTransfer` (CR `SPRING_APPLICATION_JSON`) |
 | connector-mojaloop | ILP addresses of any length (PHEE-502), so banks other than bluebank can receive through the switch |
-| bulk-processor | rejected payees in the callback (PHEE-542) |
-| importer, bff | rejected payees counted in the batch's figures (PHEE-542) |
+| bulk-processor | rejected payees in the callback (PHEE-542); the programme's hand-off, its checks and de-duplication (PHEE-486) |
+| connector-bulk | hands a programme's sub-batch to the paying bank and brings back each row's outcome (PHEE-486) |
+| importer, bff | rejected payees counted in the batch's figures (PHEE-542); the paying bank's outcomes recorded in the programme batch (PHEE-486) |
 
 The data loader also:
 - maps Fineract's "Liability Transfer" financial activity, without which Fineract refuses account transfers;
