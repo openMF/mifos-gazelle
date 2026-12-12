@@ -39,6 +39,23 @@ spec:
             # sets it to "true" on local clusters (k3s/Colima); keep it false anywhere else.
             - name: LOCALDEV_ENABLED
               value: "false" # localdev-opt-in
+          ports:
+            - name: health
+              containerPort: 8080
+          # PHEE-543: after a "410 too old resource version" on its CR watch the operator logged "will
+          # retry" for ever and ignored CR changes until restarted by hand. /healthz fails once an informer stops
+          # watching, so Kubernetes restarts it. A routine 410 re-lists within seconds; 6 failures 30s apart (about
+          # three minutes) leaves room for that and for a short API-server restart.
+          # DO NOT MERGE WITHOUT THE IMAGE PIN: the image above must have the health endpoint (k8s-operators PHEE-543),
+          # or this probe restarts the operator every few minutes.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 90
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 6
           resources:
             requests:
               memory: "256Mi"
