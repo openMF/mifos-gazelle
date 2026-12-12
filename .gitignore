@@ -180,6 +180,8 @@ repos/
 src/deployer/**/charts/
 src/deployer/**/*.tgz
 src/deployer/**/*.lock
+# localdev overrides (GAZ-385): local to this machine, after the rule above so it isn't re-included
+src/deployer/operators/paymenthub/config/cr/local/
 
 # OS generated files #
 ######################

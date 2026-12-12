@@ -45,6 +45,23 @@ PHEE_CB_BASE_URL="http://pbms-odoo.${NS}.svc.cluster.local"
 # openg2p.sh runs us in a subshell without exporting `debug` — default it for set -u.
 debug="${debug:-false}"
 
+# Failures that leave PBMS, or its PHEE payment path, incomplete. Every step still
+# runs so one failure never hides the next, but main() lists them at the end and
+# exits non-zero instead of printing the "complete" banner over them.
+SETUP_PROBLEMS=()
+
+#------------------------------------------------------------------------------
+# Function : _problem
+# Description: log_warn that is also remembered for the end-of-run summary. Must be
+#              called from the main shell, not a subshell, or the record is lost.
+# Parameters:
+#   $* - message
+#------------------------------------------------------------------------------
+_problem() {
+  log_warn "$*"
+  SETUP_PROBLEMS+=("$*")
+}
+
 #------------------------------------------------------------------------------
 # Function : _find_pbms_pod
 # Description: Finds the running pbms-odoo pod in the OpenG2P namespace.
@@ -105,7 +122,7 @@ _restart_odoo() {
      && kubectl rollout status "deploy/$ODOO_DEPLOY" -n "$NS" --timeout=300s >/dev/null 2>&1; then
     log_ok
   else
-    log_warn "rollout of $ODOO_DEPLOY did not complete — restart it manually so new modules/source load"
+    _problem "rollout of $ODOO_DEPLOY did not complete — restart it manually so new modules/source load"
   fi
 }
 
@@ -151,22 +168,99 @@ _bgtask_scale() {
 # Description: Installs the addon repos' Python deps into the running pod. They land
 #              in ephemeral /usr/local/lib, so a rolled pod lacks them until the
 #              values.yaml postStart hook runs. Skips fast if present. Non-fatal.
+#
+#              "Present" is checked per requirement by distribution name, which is
+#              how Odoo 17 itself checks a manifest's external_dependencies, so a
+#              half-installed set is never mistaken for a complete one.
+#
+#              pip resolves every requirement before installing any, so ONE package
+#              it cannot get (yanked, no wheel for this arch, a build that fails)
+#              aborts the whole run and installs nothing. When the bulk install
+#              fails, each requirement is retried on its own so one bad package
+#              cannot take the rest down with it. pip's output goes to
+#              /tmp/openg2p-pip.log in the pod and its errors are shown here.
+#
+#              TEMPORARY: wkhtmltopdf is filtered out of the requirements. Every
+#              release of it on PyPI is yanked, so pip cannot resolve it and aborts
+#              the WHOLE install (schwifty included), which leaves the Registry
+#              modules uninstallable. OpenG2P's g2p_payment_files manifest lists it
+#              under external_dependencies "python" when it is a binary ("bin").
+#              No module Gazelle installs depends on g2p_payment_files. Drop the
+#              filter once that is fixed upstream.
 # Parameters:
 #   $1 - pod name
 #------------------------------------------------------------------------------
 _pip_install_addon_deps() {
-  local pod="$1"
-  if kubectl exec -n "$NS" "$pod" -- python3 -c 'import schwifty, rstr' >/dev/null 2>&1; then
-    log_with_verbose_check "$debug" "$DEBUG" "addon Python deps already present — skipping pip install"
-    return 0
-  fi
-  log_step "Installing addon Python deps (schwifty, rstr, ...)"
-  kubectl exec -n "$NS" "$pod" -- bash -lc '
-    unset SSL_CERT_FILE REQUESTS_CA_BUNDLE
-    pip install -q --trusted-host pypi.org --trusted-host files.pythonhosted.org \
-      -r /bitnami/odoo/extraaddons/openg2p-registry/requirements.txt \
-      -r /bitnami/odoo/extraaddons/openg2p-program/requirements.txt rstr' >/dev/null 2>&1 \
-    && log_ok || log_warn "addon dep pip-install failed — check pod network egress"
+  local pod="$1" out result
+  # The in-pod script arrives on stdin, so it needs no quoting for kubectl. Its last
+  # line is the verdict: DEPS_PRESENT, DEPS_INSTALLED or DEPS_MISSING <names>.
+  out="$(kubectl exec -i -n "$NS" "$pod" -- bash -ls -- "$ADDONS_DIR" 2>/dev/null <<'SHEOF'
+addons="$1"
+reqs=/tmp/openg2p-requirements.txt
+log=/tmp/openg2p-pip.log
+unset SSL_CERT_FILE REQUESTS_CA_BUNDLE
+
+cat "$addons/openg2p-registry/requirements.txt" "$addons/openg2p-program/requirements.txt" 2>/dev/null \
+  | grep -vi '^[[:space:]]*wkhtmltopdf' > "$reqs"
+echo rstr >> "$reqs"
+
+# Prints the requirements whose distribution is not installed, space-separated.
+missing() {
+  python3 - "$reqs" <<'PY'
+import re, sys
+from importlib import metadata
+gone = []
+for line in open(sys.argv[1]):
+    line = line.split("#", 1)[0].strip()
+    if not line:
+        continue
+    name = re.split(r"[\s<>=!~;\[]", line, maxsplit=1)[0]
+    try:
+        metadata.distribution(name)
+    except metadata.PackageNotFoundError:
+        gone.append(name)
+print(" ".join(gone))
+PY
+}
+
+if [ -z "$(missing)" ]; then echo DEPS_PRESENT; exit 0; fi
+
+pipi() { pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org "$@" >> "$log" 2>&1; }
+: > "$log"
+if ! pipi -r "$reqs"; then
+  echo "== bulk install failed; retrying one requirement at a time" >> "$log"
+  grep -v '^[[:space:]]*#' "$reqs" | grep -v '^[[:space:]]*$' | while IFS= read -r r; do
+    pipi "$r" || echo "== FAILED: $r" >> "$log"
+  done
+fi
+
+still="$(missing)"
+if [ -z "$still" ]; then echo DEPS_INSTALLED; exit 0; fi
+grep -E '^(ERROR|== FAILED)' "$log" | tail -10 | sed 's/^/PIPERR /'
+echo "DEPS_MISSING $still"
+SHEOF
+)"
+  result="$(printf '%s\n' "$out" | grep -E '^DEPS_' | tail -1)"
+  case "$result" in
+    DEPS_PRESENT)
+      log_with_verbose_check "$debug" "$DEBUG" "addon Python deps already present — skipping pip install"
+      ;;
+    DEPS_INSTALLED)
+      log_step "Installing addon Python deps (schwifty, rstr, ...)"
+      log_ok
+      ;;
+    DEPS_MISSING*)
+      # A warning, not a _problem: the repos' requirements also serve modules Gazelle
+      # never installs. If a module that IS installed needs one of these, the module
+      # install or the registry check fails, and that is recorded as a problem.
+      log_warn "addon Python deps NOT installed: ${result#DEPS_MISSING }"
+      printf '%s\n' "$out" | sed -n 's/^PIPERR /           /p' >&2
+      log_warn "  full pip log: kubectl exec -n $NS $pod -- cat /tmp/openg2p-pip.log"
+      ;;
+    *)
+      log_warn "could not run the addon dep install in $pod (kubectl exec failed) — check the pod and its network egress"
+      ;;
+  esac
 }
 
 #------------------------------------------------------------------------------
@@ -235,7 +329,7 @@ step_download_addons() {
     fi
 
     if [[ ! -s "$tgz" ]]; then
-      log_warn "could not download ${repo}@${branch} after 6 attempts — GitHub throttles anonymous"
+      _problem "could not download ${repo}@${branch} after 6 attempts — GitHub throttles anonymous"
       log_warn "  tarball pulls per IP (429/503). Re-run later, or drop the tarball at:"
       log_warn "    ${tgz}"
       continue
@@ -256,7 +350,7 @@ step_download_addons() {
           " >/dev/null 2>&1; then
       log_ok
     else
-      log_warn "could not unpack ${repo}@${branch} into ${ADDONS_DIR} on ${pod}"
+      _problem "could not unpack ${repo}@${branch} into ${ADDONS_DIR} on ${pod}"
     fi
   done
 }
@@ -275,7 +369,7 @@ step_check_addons_dir() {
   if [[ "$env_val" == *"${ADDONS_DIR}/openg2p-program"* ]]; then
     log_ok
   else
-    log_warn "ODOO_ADDONS_DIR does not include ${ADDONS_DIR}/openg2p-* (got: '${env_val:-<unset>}')."
+    _problem "ODOO_ADDONS_DIR does not include ${ADDONS_DIR}/openg2p-* (got: '${env_val:-<unset>}')."
     log_warn "  Add it to src/deployer/helm/openg2p/openg2p-pbms/values.yaml (odoo.extraEnvVars) and redeploy:"
     log_warn "    ./run.sh -m deploy -a openg2p"
   fi
@@ -323,14 +417,28 @@ env.cr.commit()
 MODULES = ["${PBMS_MODULES[0]}"$(printf ', "%s"' "${PBMS_MODULES[@]:1}")]
 for name in MODULES:
     m = env["ir.module.module"].search([("name","=",name)], limit=1)
-    if not m:
-        print("MISSING_MODULE", name)
+    if not m or m.state == "installed":
         continue
-    if m.state in ("installed", "to upgrade", "to install"):
-        continue
-    m.button_immediate_install()
+    # "to install" / "to upgrade" are what an earlier interrupted or failed run leaves
+    # behind. Skipping them would leave the module half-done on every later run.
+    if m.state == "to upgrade":
+        m.button_immediate_upgrade()
+    else:
+        m.button_immediate_install()
     env.cr.commit()
-print("PHEE_MODULES_OK")
+# Success means every module really reached "installed", not that the loop finished.
+env.invalidate_all()
+bad = []
+for name in MODULES:
+    m = env["ir.module.module"].search([("name","=",name)], limit=1)
+    if not m:
+        bad.append(name + "=missing")
+    elif m.state != "installed":
+        bad.append("%s=%s" % (name, m.state))
+if bad:
+    print("PHEE_MODULES_NOT_INSTALLED", " ".join(bad))
+else:
+    print("PHEE_MODULES_OK")
 PYEOF
 )"
   # A first exec against a just-Ready pod can fail with a bare exit 1 while an
@@ -346,7 +454,7 @@ PYEOF
       break
     fi
   done
-  if [[ "$install_ok" == true ]]; then log_ok; else log_warn "module install did not complete after 3 attempts — check odoo logs on $pod, then re-run"; fi
+  if [[ "$install_ok" == true ]]; then log_ok; else _problem "module install did not complete after 3 attempts — check odoo logs on $pod, then re-run"; fi
   # Web workers hold a stale registry after install; restart so new models load.
   _restart_odoo
   pod="$(_find_pbms_pod)"; [[ -n "$pod" ]] || { log_error "pbms-odoo pod gone after restart"; return 1; }
@@ -361,13 +469,13 @@ PYEOF
     if _registry_healthy "$pod"; then
       log_ok
     else
-      log_warn "registry still stale after a second restart — run manually: kubectl rollout restart deploy/$ODOO_DEPLOY -n $NS"
+      _problem "registry still stale after a second restart — run manually: kubectl rollout restart deploy/$ODOO_DEPLOY -n $NS"
     fi
   fi
   # postStart on the new pod can race pod-Ready, so ensure the deps here too.
   _pip_install_addon_deps "$pod"
   log_step "Scaling PBMS bg-task back up"
-  _bgtask_scale 1 && log_ok || log_warn "could not scale bg-task back up — run: kubectl scale deploy ${BGTASK_DEPLOYS[*]} -n $NS --replicas=1"
+  _bgtask_scale 1 && log_ok || _problem "could not scale bg-task back up — run: kubectl scale deploy ${BGTASK_DEPLOYS[*]} -n $NS --replicas=1"
 }
 
 #------------------------------------------------------------------------------
@@ -395,7 +503,7 @@ if Mgr is not None:
     env.cr.commit()
 print('PHEE_HEADER_OK', n)
 PYEOF
-  if [[ $? -eq 0 ]]; then log_ok; else log_warn "could not set batch_type_header — set it on the PHEE payment manager manually (must be 'csv')"; fi
+  if [[ $? -eq 0 ]]; then log_ok; else _problem "could not set batch_type_header — set it on the PHEE payment manager manually (must be 'csv')"; fi
 }
 
 #------------------------------------------------------------------------------
@@ -420,7 +528,7 @@ step_patch_amount() {
   " >/dev/null 2>&1
   local rc=$?
   if [[ $rc -eq 0 ]]; then log_ok
-  else log_warn "amount_issued patch not applied (rc=$rc) — edit ${PHEE_PM_FILE} manually (wrap the CSV-row amount in int())"; fi
+  else _problem "amount_issued patch not applied (rc=$rc) — edit ${PHEE_PM_FILE} manually (wrap the CSV-row amount in int())"; fi
 }
 
 # Set by _write_pod_file when it actually changed a file. Odoo imports a controller at
@@ -586,7 +694,7 @@ class PheeCallbackController(http.Controller):
         return self._json(result, status=status)
 PYEOF2
   if [[ $rc -eq 0 ]]; then log_ok
-  else log_warn "could not write the callback controller into ${PHEE_MODULE_DIR}/controllers — Payment Hub's POST would 404"; fi
+  else _problem "could not write the callback controller into ${PHEE_MODULE_DIR}/controllers — Payment Hub's POST would 404"; fi
 }
 
 #------------------------------------------------------------------------------
@@ -628,7 +736,7 @@ step_callback_cron() {
     </record>
 </odoo>
 XMLEOF
-  if [[ $? -eq 0 ]]; then log_ok; else log_warn "could not write ${PHEE_MODULE_DIR}/data/ir_cron.xml"; fi
+  if [[ $? -eq 0 ]]; then log_ok; else _problem "could not write ${PHEE_MODULE_DIR}/data/ir_cron.xml"; fi
 }
 
 #------------------------------------------------------------------------------
@@ -675,7 +783,7 @@ with open(path, "w") as fh:
     fh.write("".join(kept).rstrip("\n") + "\n\n\n")
 TRIMEOF
   then
-    log_warn "could not trim the previous callback block from ${PHEE_PM_FILE} — reconciliation may be stale"
+    _problem "could not trim the previous callback block from ${PHEE_PM_FILE} — reconciliation may be stale"
     return 0
   fi
   out="$(kubectl exec -i -n "$NS" "$pod" -- bash -c "
@@ -1141,7 +1249,7 @@ PYEOF
     log_ok
     log_with_verbose_check "$debug" "$DEBUG" "callback model block already up to date"
   else
-    log_warn "callback model block not applied to ${PHEE_PM_FILE} (${out:-no output}) — reconciliation will not run"
+    _problem "callback model block not applied to ${PHEE_PM_FILE} (${out:-no output}) — reconciliation will not run"
   fi
 }
 
@@ -1178,7 +1286,7 @@ step_patch_send_callback() {
   " >/dev/null 2>&1
   local rc=$?
   if [[ $rc -eq 0 ]]; then log_ok
-  else log_warn "send_payments callback patch not applied (rc=$rc) — no X-CallbackURL will be sent; edit ${PHEE_PM_FILE} by hand"; fi
+  else _problem "send_payments callback patch not applied (rc=$rc) — no X-CallbackURL will be sent; edit ${PHEE_PM_FILE} by hand"; fi
 }
 
 #------------------------------------------------------------------------------
@@ -1209,7 +1317,7 @@ step_wire_callback_module() {
   " >/dev/null 2>&1
   local rc=$?
   if [[ $rc -eq 0 ]]; then log_ok
-  else log_warn "module wiring failed (rc=$rc) — the callback route and cron will not load"; fi
+  else _problem "module wiring failed (rc=$rc) — the callback route and cron will not load"; fi
 }
 
 #------------------------------------------------------------------------------
@@ -1266,7 +1374,7 @@ PYEOF
     upgraded=true
   fi
   _bgtask_scale 1 >/dev/null 2>&1
-  if [[ "$upgraded" == true ]]; then log_ok; else log_warn "upgrade of g2p_payment_phee did not complete — the callback fields and cron are missing"; fi
+  if [[ "$upgraded" == true ]]; then log_ok; else _problem "upgrade of g2p_payment_phee did not complete — the callback fields and cron are missing"; fi
   # The route lives in a controller, which Odoo imports at process start. Without this
   # the fields exist but Payment Hub's POST 404s.
   _restart_odoo
@@ -1347,7 +1455,7 @@ if c:
 print('PHEE_CB_CRON_OK', '; '.join(notes))
 PYEOF
   if [[ $cfg_rc -eq 0 ]]; then log_ok
-  else log_warn "could not configure the callback URL — set Callback Base URL and Status Endpoint URL on the PHEE payment manager by hand"; fi
+  else _problem "could not configure the callback URL — set Callback Base URL and Status Endpoint URL on the PHEE payment manager by hand"; fi
 }
 
 #------------------------------------------------------------------------------
@@ -1367,7 +1475,7 @@ step_verify_callback_route() {
   if [[ "$body" == *"unknown batch"* ]]; then
     log_ok
   else
-    log_warn "callback route did not answer as expected — Payment Hub's progress POST will not land"
+    _problem "callback route did not answer as expected — Payment Hub's progress POST will not land"
     log_with_verbose_check "$debug" "$DEBUG" "route probe returned: ${body:0:200}"
   fi
 }
@@ -1413,10 +1521,19 @@ main() {
   log_step "Verifying /web/login serves (200)"
   local code
   code="$(kubectl exec -n "$NS" "$pod" -- bash -lc 'curl -s -o /dev/null -w "%{http_code}" http://localhost:8069/web/login' 2>/dev/null)"
-  if [[ "$code" == "200" ]]; then log_ok; else log_warn "login returned HTTP $code — check: kubectl logs -n $NS $pod | grep -i error"; fi
+  if [[ "$code" == "200" ]]; then log_ok; else _problem "login returned HTTP $code — check: kubectl logs -n $NS $pod | grep -i error"; fi
 
   step_verify_callback_route "$pod"
 
+  if [[ "${#SETUP_PROBLEMS[@]}" -gt 0 ]]; then
+    log_section "g2p_payment_phee setup finished with ${#SETUP_PROBLEMS[@]} problem(s)"
+    local p
+    for p in "${SETUP_PROBLEMS[@]}"; do
+      echo "    - $p"
+    done
+    log_with_level "$INFO" "Fix the above, then re-run: bash $SCRIPT_DIR/setup-pbms-phee.sh (safe to re-run)"
+    exit 2
+  fi
   log_banner "g2p_payment_phee setup complete"
   log_with_level "$INFO" "Verify: kubectl exec -n $NS \$(kubectl get po -n $NS -o name | grep pbms-odoo | head -1) -- ls $ADDONS_DIR"
   log_with_level "$INFO" "Then trigger a PBMS->PHEE batch and confirm total > 0 (no fileName/NumberFormat errors)."

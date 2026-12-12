@@ -9,7 +9,8 @@ spec:
   enabled: true
   waitForGatewayEnabled: true
   rbacEnabled: false
-  secretEnabled: true
+  # nothing reads the importer's secret since DATASOURCE_CORE_PASSWORD went (PHEE-462)
+  secretEnabled: false
   configMapEnabled: false
   ingressEnabled: false
   volMount:
@@ -52,19 +53,6 @@ spec:
   environment:
     - name: SPRING_PROFILES_ACTIVE
       value: local,tenantsConnection
-    - name: DATASOURCE_CORE_USERNAME
-      value: mifos
-    - name: DATASOURCE_CORE_PASSWORD
-      valueFrom:
-        secretKeyRef:
-          name: paymenthub-ee-importer-rdbms-secret
-          key: database-password
-    - name: DATASOURCE_CORE_HOST
-      value: operationsmysql
-    - name: DATASOURCE_CORE_PORT
-      value: "3306"
-    - name: DATASOURCE_CORE_SCHEMA
-      value: tenants
     - name: LOGGING_LEVEL_ROOT
       value: INFO
     - name: LOGGING_PATTERN_CONSOLE

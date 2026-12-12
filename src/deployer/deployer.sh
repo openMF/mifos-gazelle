@@ -170,6 +170,11 @@ deploy_infrastructure() {
   check_command_execution $? "create_namespace $INFRA_NAMESPACE"
   log_ok
 
+  log_step "Console credentials (basic auth)"
+  ensure_console_auth "$INFRA_NAMESPACE"
+  check_command_execution $? "ensure_console_auth $INFRA_NAMESPACE"
+  log_ok
+
   log_step "Updating FQDNs"
   apply_domain_to_file "$INFRA_CHART_DIR/values.yaml" "$GAZELLE_DOMAIN"
   log_ok
@@ -246,6 +251,10 @@ print_deployment_end_message() {
   echo "  vNext Admin:   http://vnextadmin.${GAZELLE_DOMAIN}"
   echo "  Ops Web:       http://ops.${GAZELLE_DOMAIN}"
   echo "  Zeebe Operate: http://zeebe-operate.${GAZELLE_DOMAIN}"
+  echo
+  echo "  Consoles (Kibana, Elasticsearch, Redpanda console, mongo-express, Zeebe Operate, MinIO console)"
+  echo "  ask for a login. User: $(kubectl get secret gazelle-console-auth -n "$INFRA_NAMESPACE" -o jsonpath='{.data.username}' 2>/dev/null | base64 -d)"
+  echo "  Password: kubectl get secret gazelle-console-auth -n $INFRA_NAMESPACE -o jsonpath='{.data.password}' | base64 -d"
   echo
   echo "  kubectl get pods -A"
   echo

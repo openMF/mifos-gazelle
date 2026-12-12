@@ -63,6 +63,8 @@ pbms:
     # must be reinstalled on every pod start. mkdir runs first: ODOO_ADDONS_DIR puts
     # these paths on Odoo's addons_path, and a missing path 500s every /web asset
     # (blank, unstyled login page). No-op (`|| true`) when the repos aren't present yet.
+    # TEMPORARY: skip the yanked wkhtmltopdf until OpenG2P moves it to "bin". If the
+    # bulk install fails, packages are retried one by one. Log: /tmp/postStart-pip.log.
     lifecycleHooks:
       postStart:
         exec:
@@ -73,10 +75,16 @@ pbms:
               mkdir -p /bitnami/odoo/extraaddons/openg2p-registry
               /bitnami/odoo/extraaddons/openg2p-program;
               (unset SSL_CERT_FILE REQUESTS_CA_BUNDLE;
+              cat /bitnami/odoo/extraaddons/openg2p-registry/requirements.txt
+              /bitnami/odoo/extraaddons/openg2p-program/requirements.txt
+              | grep -vi "^[[:space:]]*wkhtmltopdf" > /tmp/openg2p-requirements.txt;
+              echo rstr >> /tmp/openg2p-requirements.txt;
               pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org
-              -r /bitnami/odoo/extraaddons/openg2p-registry/requirements.txt
-              -r /bitnami/odoo/extraaddons/openg2p-program/requirements.txt
-              rstr) > /tmp/postStart-pip.log 2>&1 || true
+              -r /tmp/openg2p-requirements.txt
+              || grep -v "^[[:space:]]*#" /tmp/openg2p-requirements.txt
+              | while read -r r; do [ -n "$r" ] && pip install
+              --trusted-host pypi.org --trusted-host files.pythonhosted.org "$r"; done
+              ) > /tmp/postStart-pip.log 2>&1 || true
 
     # Odoo is the heaviest PBMS pod (Python asset build spikes memory on boot).
     # Upstream reserves 2Gi/1cpu; request eased so it schedules alongside the

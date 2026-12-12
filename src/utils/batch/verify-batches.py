@@ -23,6 +23,7 @@ Exit status:
 """
 
 import contextlib
+import subprocess
 import importlib.util
 import io
 import sys
@@ -121,7 +122,7 @@ def bold(msg): return f"{BOLD}{msg}{RESET}"
 def submit_scenario(scenario, config_path):
     """
     Run the submission pipeline for a scenario.
-    Returns (batch_id: str|None, success: bool).
+    Returns (batch_id: str|None, success: bool, correlation_id: str|None).
     """
     # Suppress the verbose per-step output from run_submit
     buf = io.StringIO()
@@ -139,17 +140,18 @@ def submit_scenario(scenario, config_path):
         )
 
     if response is None:
-        return None, False
+        return None, False, None
 
+    correlation_id = response.get("_correlationId")
     # Extract batch_id from PollingPath
     polling_path = response.get("PollingPath", "")
     if polling_path:
         # "/batch/Summary/<uuid>"
         parts = polling_path.rstrip("/").split("/")
         batch_id = parts[-1] if parts else None
-        return batch_id, True
+        return batch_id, True, correlation_id
 
-    return None, True  # submitted ok but no batch_id
+    return None, True, correlation_id  # submitted ok but no batch_id
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +237,42 @@ def fetch_batch_transfers(domain, batch_id, tenant, page_size=20):
 # ---------------------------------------------------------------------------
 
 FAILED_BATCH_NOTE = "Failed Batch Request"   # the importer's note on a batch whose flow failed
+
+
+MOCK_CALLBACK_URL = "http://paymenthub-ee-connector-mock-payment-schema:8080/batches/{}/callback"
+
+
+def _in_cluster_http(method, url):
+    """(status, body) of an HTTP call made from bulk-processor's pod (the mock has no ingress), or (None, error)."""
+    try:
+        out = subprocess.run(
+            ["kubectl", "-n", "paymenthub", "exec", "deploy/paymenthub-ee-bulk-processor", "-c",
+             "paymenthub-ee-bulk-processor", "--", "curl", "-s", "-X", method, "-w", "\n%{http_code}", url],
+            capture_output=True, text=True, timeout=30)
+        if out.returncode != 0:
+            return None, out.stderr.strip()
+        body, _, status = out.stdout.rpartition("\n")
+        return int(status), body
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+
+
+def callback_receiver_present():
+    """Whether the mock receives batch callbacks (e2e-tests PHEE-545): a PUT to the path is 405 if it exists, 404 if not."""
+    status, _ = _in_cluster_http("PUT", MOCK_CALLBACK_URL.format("probe"))
+    return status == 405
+
+
+def wait_for_callback(correlation_id, timeout=60, poll_interval=5):
+    """The batch's callback body as the mock received it, or None after the timeout (PHEE-545)."""
+    deadline = time.time() + timeout
+    while True:
+        status, body = _in_cluster_http("GET", MOCK_CALLBACK_URL.format(correlation_id))
+        if status == 200:
+            return body
+        if time.time() >= deadline:
+            return None
+        time.sleep(poll_interval)
 
 
 def batch_flow_failed(summary):
@@ -485,6 +523,8 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
                         help="Polling interval in seconds (default: 5)")
     parser.add_argument("--no-transfers", action="store_true",
                         help="Skip per-transfer detail output")
+    parser.add_argument("--no-callback-check", action="store_true",
+                        help="Don't check that each batch's callback reached the mock")
     parser.add_argument("--interactive", "-I", action="store_true",
                         help="Interactive mode — choose scenarios and options via prompts")
     args = parser.parse_args()
@@ -539,7 +579,7 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
         t0 = time.time()
 
         try:
-            batch_id, ok_flag = submit_scenario(scenario, args.config)
+            batch_id, ok_flag, correlation_id = submit_scenario(scenario, args.config)
         except Exception as e:
             print(f"\r  {fail(f'Error: {e}')}")
             submissions.append({"scenario": scenario, "batch_id": None, "submitted": False})
@@ -557,6 +597,7 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
         submissions.append({
             "scenario": scenario,
             "batch_id": batch_id,
+            "correlation_id": correlation_id,
             "submitted": ok_flag and batch_id is not None,
         })
 
@@ -648,6 +689,11 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
     with _print_lock:
         print("\r\033[2K", end="", flush=True)   # clear any leftover progress line
 
+    # Callbacks are checked only against a mock that can receive them (e2e-tests PHEE-545); the pinned one answers 404.
+    check_callbacks = not args.no_callback_check and callback_receiver_present()
+    if not args.no_callback_check and not check_callbacks:
+        print(warn("  The mock can't receive batch callbacks (needs mock-payment-schema with PHEE-545): not checking them"))
+
     # Print full details in original submission order.
     results = []
     print()
@@ -673,12 +719,24 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             transfers = fetch_batch_transfers(domain, batch_id, scenario["tenant"])
             print_transfers(transfers)
 
+        # the batch's callback (PHEE-545): checked only when the mock can receive it
+        callback = "skipped"
+        if check_callbacks and sub.get("correlation_id"):
+            body = wait_for_callback(sub["correlation_id"])
+            if body is None:
+                callback = "missing"
+                print(fail("  Callback: none reached the mock within 60s"))
+            else:
+                callback = "received"
+                print(ok(f"  Callback: received ({body[:120]})"))
+
         results.append({
             "name": scenario["name"],
             "submitted": True,
             "batch_id": batch_id,
             "summary": summary,
             "elapsed": elapsed,
+            "callback": callback,
         })
 
     print(bold("\nSUMMARY"))
@@ -702,7 +760,7 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             failed  = s.get("failed",     0)
             ongoing = s.get("ongoing",    0)
             passed  = (succ == total and failed == 0 and total > 0 and ongoing == 0
-                       and not batch_flow_failed(s))
+                       and not batch_flow_failed(s) and r.get("callback") != "missing")
             verdict = ok("PASS") if passed else fail("FAIL")
             if not passed:
                 all_passed = False

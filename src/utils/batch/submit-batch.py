@@ -350,7 +350,7 @@ def run_submit(csv_file, config_path, tenant, govstack, registering_institution,
         )
 
     try:
-        return submit_batch_request(
+        response = submit_batch_request(
             domain, csv_file, signature,
             tenant=tenant,
             correlation_id=correlation_id,
@@ -358,6 +358,10 @@ def run_submit(csv_file, config_path, tenant, govstack, registering_institution,
             registering_institution=registering_institution,
             program=program,
         )
+        # the batch's callback comes to .../batches/<correlation_id>/callback: callers that check it need the ID
+        if isinstance(response, dict):
+            response.setdefault("_correlationId", correlation_id)
+        return response
     finally:
         if tmp_csv and tmp_csv.exists():
             tmp_csv.unlink(missing_ok=True)

@@ -113,6 +113,9 @@ load_config_from_file() {
     if [[ -n "$config_gazelle_version" ]]; then GAZELLE_VERSION="$config_gazelle_version"; fi
     local config_startup_timeout=$(crudini --get "$config_path" general startup_timeout 2>/dev/null)
     if [[ -n "$config_startup_timeout" ]]; then startup_timeout="$config_startup_timeout"; fi
+    # Login for the console ingresses (GAZ-387); a password is generated when none is set
+    console_username=$(crudini --get "$config_path" general console_username 2>/dev/null)
+    console_password=$(crudini --get "$config_path" general console_password 2>/dev/null)
 
     # Read [kubernetes] section
     local config_environment=$(crudini --get "$config_path" kubernetes environment 2>/dev/null)

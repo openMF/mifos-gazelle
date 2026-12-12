@@ -108,6 +108,11 @@ spec:
     # profile (00-configmap.yaml), which connector-channel also reads.
     - name: REST_AUTHORIZATION_ENABLED
       value: "true"
+    # POST /api/v1/util/x-signature signs a batch with a private key sent in a header. The BFF only
+    # registers it when this is on (PHEE-513); src/utils/batch/submit-batch.py uses it.
+    # Off as soon as the batch scripts sign locally.
+    - name: UTILITY_XSIGNATURE_ENABLED
+      value: "true"
     # Accept access tokens from the ops UI's Keycloak realm (infra chart). Tokens carry
     # the public issuer; the keys are fetched from the in-cluster service.
     - name: REST_AUTHORIZATION_KEYCLOAK_ISSUERURI
