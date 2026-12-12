@@ -118,6 +118,6 @@ See [GOVSTACK.md](GOVSTACK.md) for a full troubleshooting table.
 
 ### Each `request_id` pays once per tenant
 
-connector-channel de-duplicates every transfer by its `request_id` within the tenant, across batches. A row whose `request_id` was already used in an earlier batch for the same tenant is answered from that first payment and is not paid again. So the same CSV uploaded twice pays once (#156, decided 2026-12-03).
+connector-channel de-duplicates every transfer by its `request_id` within the tenant, across batches. A row whose `request_id` was already used in an earlier batch for the same tenant is answered from that first payment and is not paid again. So uploading the same CSV twice doesn't pay its rows a second time (PHEE-499).
 
 That is why `submit-batch.py` and `verify-batches.py` give every row a fresh `request_id` by default. Pass `--no-fresh-ids` only to test that a repeat isn't paid twice. A CSV you build yourself needs `request_id`s that are unique per tenant.
