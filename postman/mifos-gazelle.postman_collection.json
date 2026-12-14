@@ -1,0 +1,3974 @@
+{
+  "info": {
+    "_postman_id": "8c75ca5b-5b1b-5c19-b31f-86ffb41faf1e",
+    "name": "Mifos Gazelle: payments, batches, identity mapper",
+    "description": "# Mifos Gazelle Postman collection\n\nRequests and tests for what `src/utils/make-payment.sh`, `src/utils/batch/submit-batch.py`,\n`verify-batches.py` and the data loader do, so you can follow a payment step by step, see what each\ncomponent answers, and check the result in the banks' ledgers.\n\n| File | What it is |\n|---|---|\n| `mifos-gazelle.postman_collection.json` | The collection |\n| `gazelle-local.postman_environment.json` | Variables for a local deployment (`mifos.gazelle.test`) |\n| `fresh-batch-csvs.sh` | Writes `data/*.csv`: one batch file per scenario, with fresh request_ids |\n| `port-forward.sh` | Forwards identity-account-mapper and the source-BB stand-in, which have no ingress |\n\n## Before you start\n\n1. A full deployment with data: `./run.sh -m deploy -a all` (the data loader runs as part of it).\n2. Import both JSON files into Postman and select the environment **Gazelle local**.\n3. Postman \u2192 Settings \u2192 General: turn **SSL certificate verification** off (Gazelle's certificates are\n   self-signed; every request also sets `strictSSL: false`). Set **Working directory** to this `postman/`\n   folder, so the batch requests find `data/*.csv`.\n4. For folder 4 (batches): `postman/fresh-batch-csvs.sh` before **every** run. It writes one CSV per\n   scenario, each with fresh request_ids, as submit-batch.py does for every submission. bulk-processor\n   keys transfers by request_id: a batch that reuses request_ids is counted under an earlier batch or\n   never completes.\n5. For folder 5 (identity mapper) and the last request of each batch scenario: `postman/port-forward.sh`\n   in a terminal, left running.\n\nRun folders 1 to 8 in order with the Collection Runner. Folder 1 sets the payers and payees the rest use.\nThe status and ledger checks poll (every `pollDelayMs`, up to `maxPolls` times) only in the Runner or\nnewman. Sent by hand, send them again until they pass.\n\nFrom the command line (from this folder):\n\n```bash\n./fresh-batch-csvs.sh\n./port-forward.sh &          # leave running\nnpx newman run mifos-gazelle.postman_collection.json -e gazelle-local.postman_environment.json \\\n  --insecure --folder \"1. Setup: login and data check\" --folder \"2. Single payment greenbank \u2192 bluebank via Mojaloop (make-payment.sh -v)\"\n```\n\nThe payment and batch folders **move money** between the demo customers (1 USD per single payment; the\nsample batches pay 52 USD each). Folder 5 **writes** a test beneficiary (`testBeneficiaryMsisdn`) to\nidentity-account-mapper.\n\n## Which endpoints to test, and why\n\n### How each component is reached\n\n| Component | Address | Auth |\n|---|---|---|\n| MifosX / Fineract (the banks' ledgers) | `https://mifos.<domain>/fineract-provider/api/v1` | Basic `mifos:password`, header `Fineract-Platform-TenantId` |\n| Channel connector (payment entry point) | `https://channel.<domain>` | none; `Platform-TenantId` |\n| Operations API / BFF (what the Ops UI reads) | `https://ops-bk.<domain>/api/v1` | Keycloak bearer token (realm `paymenthub`, client `opsapp`); `Platform-TenantId` |\n| bulk-processor (batch entry point) | `https://bulk-processor.<domain>/batchtransactions` | `X-Signature` from the BFF |\n| identity-account-mapper | port-forward only, `svc/paymenthub-ee-account-mapper:80` | none (hence no ingress, GAZ-366) |\n| source-BB stand-in (batch result receiver) | port-forward only, `svc/gazelle-source-bb:8080` | none |\n| Mojaloop vNext switch | `http://fspiop.<domain>` | FSPIOP headers |\n| Zeebe Operate (see a workflow's BPMN path) | `https://zeebe-operate.<domain>` | browser |\n\n### The endpoints in the collection\n\n**Login and data (folder 1).** Keycloak `POST /realms/paymenthub/protocol/openid-connect/token` shows how\nthe BFF is secured and which tenants a login may read. Fineract `GET /clients` per tenant is\nsubmit-batch.py's data check: each bank has customers, and the SocialWelfare programme accounts exist.\n\n**Single payment through the switch (folder 2), as `make-payment.sh -v`.**\n- Fineract `GET /clients/{id}/accounts` and `GET /savingsaccounts/{id}?associations=transactions`: find\n  the accounts and note their latest transaction before paying.\n- Channel `POST /channel/transfer`: starts the payment. HTTP 200 means accepted, not paid.\n- BFF `GET /transfers?transactionId=`: the transfer's status in the operations DB, polled until it ends.\n- BFF `GET /transfer/{workflowInstanceKey}` and `GET /variables/{transactionId}`: every variable the\n  Zeebe workflow set (party lookup, quote, prepare/commit). This is the best way to learn what each step\n  did.\n- Fineract savings transactions again: the payer was debited and the payee credited. This is the real\n  proof that money moved.\n\n**On-us payment in a closed-loop bank (folder 3).** The same calls at redbank, with\n`X-PayeeDFSP-ID: redbank`. Shows that redbank pays its own customers without the switch, and that a payee\ncan be addressed by account number (`ACCOUNT_ID`).\n\n**Batches (folder 4), as `submit-batch.py` and `verify-batches.py`.** Five scenarios: Mojaloop,\nclosed-loop, both in GovStack mode, and the SocialWelfare programme batch.\n- BFF `POST /util/x-signature`: signs `correlationId:tenant:file`.\n- bulk-processor `POST /batchtransactions`: submits the CSV with the signature. GovStack mode adds\n  `X-Registering-Institution-ID` (payees looked up in identity-account-mapper). The programme batch adds\n  `X-Program-ID` (paid from the programme account; CLOSEDLOOP rows handed to redbank and paid on-us).\n- BFF `GET /batch/{batchId}?command=aggregate`: verify-batches.py's pass/fail check.\n- BFF `GET /batch/detail?batchId=`: one transfer per row.\n- source-BB `GET /batches/{correlationId}/callback`: the result bulk-processor pushed to `X-CallbackURL`.\n\n**Identity account mapper (folder 5).** `GET /beneficiaries` and `GET /beneficiaries/{payee}`: who an\ninstitution registered and where each beneficiary is paid. `GET /beneficiary` and `POST /accountLookup`:\nthe asynchronous GovStack lookups bulk-processor makes (202 now; the answer goes to `X-CallbackURL`\nas a PUT). `POST /beneficiary`: registration as the data loader does it, plus the duplicate refusal.\n\n**MifosX interop (folder 6).** `GET /interoperation/parties/MSISDN/{n}`,\n`/interoperation/parties/ACCOUNT_ID/{accountNo}` and `/interoperation/accounts/{id}`: how\nconnector-ams-mifosx turns a phone number or account number into an account.\n\n**vNext (folder 7).** `GET /participants/MSISDN/{n}`: the switch's oracle lookup. FSPIOP is asynchronous:\nthe switch answers 202 and the result goes to the asking bank's connector, so this only proves the\nswitch accepted the call.\n\n**Explore (folder 8).** BFF `GET /transfers` and `GET /batches`: the lists behind the Ops UI.\n\n### Known gaps (folder 9: fail today)\n\nThese requests fail on Gazelle as deployed on 2026-12-09. Their tests expect correct behaviour, so they\nstay red until the cause is fixed. Leave the folder out of full runs.\n\n- Channel `GET /channel/txnState/{correlationId}` (needs a `requestType` header) and\n  `GET /channel/transfer/{transactionId}` both answer 500. Channel calls the operations API at\n  `http://ops-bk.<domain>/oauth/token`. That host doesn't resolve inside the cluster, and the BFF now\n  uses Keycloak instead of `/oauth/token`.\n- bulk-processor with a JSON body (`type: raw`) answers 400 \"Invalid file structure\". It writes the JSON\n  to a CSV, and its own file check then rejects that CSV.\n- identity-account-mapper sends lookup results as a PUT, which the source-BB stand-in doesn't store. A\n  lookup's answer can't be read back from Postman; `kubectl logs -n paymenthub\n  deploy/paymenthub-ee-account-mapper` shows the callback's host and status.\n\n## Changing the collection\n\nEdit it in Postman and export it over `mifos-gazelle.postman_collection.json` (Collection v2.1).\n",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Setup: login and data check",
+      "id": "581e888e-441b-5218-8052-74dfe441dcb6",
+      "description": "Run first. Logs in to the operations API and does the same data check as submit-batch.py\n(`check_data_loaded`): each bank has customers, and the SocialWelfare programme's accounts exist.\nThe three client lists also pick the payers and payees the later folders use, as make-payment.sh does\n(the first customers of each bank, never the programme's own accounts).",
+      "item": [
+        {
+          "name": "Get operations API token (Keycloak)",
+          "id": "132177b6-91cb-5116-b1dd-4c9ea32fa2d1",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/x-www-form-urlencoded"
+              }
+            ],
+            "url": "https://keycloak-ops.{{domain}}/realms/paymenthub/protocol/openid-connect/token",
+            "description": "The BFF (`ops-bk`) needs a bearer token (GAZ-371). Scripts get one from Keycloak realm `paymenthub`, public\nclient `opsapp`, password grant, with `[paymenthub] OPS_USERNAME / OPS_PASSWORD` from config.ini.\n\nYou rarely need to send this yourself: the collection's pre-request script fetches and renews the token for\nany request to `ops-bk`. The test decodes the token and shows its `tenants` claim: the tenants this login may\nread.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "client_id",
+                  "value": "opsapp"
+                },
+                {
+                  "key": "grant_type",
+                  "value": "password"
+                },
+                {
+                  "key": "username",
+                  "value": "{{opsUser}}"
+                },
+                {
+                  "key": "password",
+                  "value": "{{opsPass}}"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.collectionVariables.set('opsToken', b.access_token);",
+                  "pm.collectionVariables.set('opsTokenExpiresAt', Date.now() + b.expires_in * 1000);",
+                  "const claims = JSON.parse(atob(b.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));",
+                  "pm.test('the token lists tenants', () => pm.expect(claims.tenants).to.not.be.empty);",
+                  "console.log('token for', claims.preferred_username, 'tenants:', claims.tenants, 'expires in', b.expires_in, 's');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Data check: greenbank customers (payer bank)",
+          "id": "016c0141-6ec6-5183-a355-d158c138b3ca",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/clients?limit=50&orderBy=id&sortOrder=ASC",
+            "description": "Fineract `GET /clients` for tenant greenbank. Checks there are customers and that the programme account\n(`{{programmeAccountGreenbank}}`) exists. Picks the first customer as `payerMsisdn` (make-payment.sh's default payer).",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const all = body.pageItems || [];",
+                  "pm.test('greenbank has customers (data loaded: ./run.sh -m deploy -a setup-data)', () => {",
+                  "    pm.expect(body.totalFilteredRecords).to.be.above(0);",
+                  "});",
+                  "pm.test('the programme account {{programmeAccountGreenbank}} exists (GAZ-381)', () => {",
+                  "    pm.expect(all.map(c => c.mobileNo)).to.include(pm.variables.get('programmeAccountGreenbank'));",
+                  "});",
+                  "// The programme's own accounts are not customers: never pick them as payer or payee",
+                  "const programme = [pm.variables.get('programmeAccountGreenbank'), pm.variables.get('programmeAccountRedbank')];",
+                  "const customers = all.filter(c => c.mobileNo && !programme.includes(c.mobileNo));",
+                  "pm.collectionVariables.set('payerMsisdn', customers[0] && customers[0].mobileNo);",
+                  "pm.collectionVariables.set('payerClientId', customers[0] && customers[0].id);",
+                  "console.log('greenbank customers:', customers.slice(0, 5).map(c => `${c.id} ${c.displayName} ${c.mobileNo}`));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Data check: bluebank customers (Mojaloop payee bank)",
+          "id": "b055e261-9f1b-5e83-8870-178e4e80cfa3",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "bluebank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/clients?limit=50&orderBy=id&sortOrder=ASC",
+            "description": "Tenant bluebank. Picks the first customer as `payeeMsisdn` (make-payment.sh's default payee, paid through the\nMojaloop switch).",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const all = body.pageItems || [];",
+                  "pm.test('bluebank has customers (data loaded: ./run.sh -m deploy -a setup-data)', () => {",
+                  "    pm.expect(body.totalFilteredRecords).to.be.above(0);",
+                  "});",
+                  "// The programme's own accounts are not customers: never pick them as payer or payee",
+                  "const programme = [pm.variables.get('programmeAccountGreenbank'), pm.variables.get('programmeAccountRedbank')];",
+                  "const customers = all.filter(c => c.mobileNo && !programme.includes(c.mobileNo));",
+                  "pm.collectionVariables.set('payeeMsisdn', customers[0] && customers[0].mobileNo);",
+                  "pm.collectionVariables.set('payeeClientId', customers[0] && customers[0].id);",
+                  "console.log('bluebank customers:', customers.slice(0, 5).map(c => `${c.id} ${c.displayName} ${c.mobileNo}`));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Data check: redbank customers (closed-loop bank)",
+          "id": "e8675ae7-4130-5ec4-a3eb-fe5a447be680",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/clients?limit=50&orderBy=id&sortOrder=ASC",
+            "description": "Tenant redbank, the closed-loop bank: it pays only its own customers, on-us, never through the switch\n(GAZ-381, PHEE-486). Checks the programme account (`{{programmeAccountRedbank}}`) exists. Picks two customers:\n`clPayerMsisdn` and `clPayeeMsisdn`.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "const all = body.pageItems || [];",
+                  "pm.test('redbank has customers (data loaded: ./run.sh -m deploy -a setup-data)', () => {",
+                  "    pm.expect(body.totalFilteredRecords).to.be.above(0);",
+                  "});",
+                  "pm.test('the programme account {{programmeAccountRedbank}} exists (GAZ-381)', () => {",
+                  "    pm.expect(all.map(c => c.mobileNo)).to.include(pm.variables.get('programmeAccountRedbank'));",
+                  "});",
+                  "// The programme's own accounts are not customers: never pick them as payer or payee",
+                  "const programme = [pm.variables.get('programmeAccountGreenbank'), pm.variables.get('programmeAccountRedbank')];",
+                  "const customers = all.filter(c => c.mobileNo && !programme.includes(c.mobileNo));",
+                  "pm.collectionVariables.set('clPayerMsisdn', customers[0] && customers[0].mobileNo);",
+                  "pm.collectionVariables.set('clPayerClientId', customers[0] && customers[0].id);",
+                  "pm.collectionVariables.set('clPayeeMsisdn', customers[1] && customers[1].mobileNo);",
+                  "pm.collectionVariables.set('clPayeeClientId', customers[1] && customers[1].id);",
+                  "console.log('redbank customers:', customers.slice(0, 5).map(c => `${c.id} ${c.displayName} ${c.mobileNo}`));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Single payment greenbank \u2192 bluebank via Mojaloop (make-payment.sh -v)",
+      "id": "6bb01b3d-5397-5ef0-81bd-0fa18fc8876a",
+      "description": "The same calls as `src/utils/make-payment.sh -v`: find both savings accounts, note their latest transactions,\nsend the transfer to the channel connector, follow it in the operations API, then check the payer was debited\nand the payee credited in Fineract.\n\nPath: channel connector \u2192 Zeebe workflow \u2192 connector-ams-mifosx (greenbank) \u2192 connector-mojaloop \u2192 vNext\nswitch \u2192 bluebank's connector-mojaloop \u2192 connector-ams-mifosx (bluebank).\n\nHTTP 200 from the channel means accepted, not paid. The status and ledger requests poll when run in the\nCollection Runner or newman; sent by hand, just send them again.",
+      "item": [
+        {
+          "name": "Payer's savings account (greenbank)",
+          "id": "cc3910b0-ddc0-5ce1-9292-1fcce5f77563",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/clients/{{payerClientId}}/accounts",
+            "description": "Fineract: the payer's accounts.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const acc = (pm.response.json().savingsAccounts || [])[0];",
+                  "pm.test('the client has a savings account', () => pm.expect(acc).to.be.an('object'));",
+                  "pm.collectionVariables.set('payerSavingsId', acc.id);",
+                  "pm.collectionVariables.set('payerAccountNo', acc.accountNo);",
+                  "pm.collectionVariables.set('payerAccountExternalId', acc.externalId);",
+                  "console.log('payer savings account', acc.id, 'no', acc.accountNo, 'balance', acc.accountBalance);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Payer baseline: balance and latest transaction",
+          "id": "47cc9b9b-ce5e-5701-b5a0-c644095635c3",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{payerSavingsId}}?associations=transactions",
+            "description": "Snapshot before paying, so the check afterwards finds the new transaction and not an older one of the same amount.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const latest = (s.transactions || [])[0];",
+                  "// Like make-payment.sh -v: only transactions newer than this one count as the payment's",
+                  "pm.collectionVariables.set('payerBaselineTxId', latest ? latest.id : 0);",
+                  "pm.collectionVariables.set('payerBalanceBefore', s.summary.accountBalance);",
+                  "console.log('payer balance', s.summary.accountBalance, 'latest tx', latest && latest.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Payee's savings account (bluebank)",
+          "id": "885fe970-44d5-5220-a162-f975a2211355",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "bluebank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/clients/{{payeeClientId}}/accounts",
+            "description": "Fineract: the payee's accounts.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const acc = (pm.response.json().savingsAccounts || [])[0];",
+                  "pm.test('the client has a savings account', () => pm.expect(acc).to.be.an('object'));",
+                  "pm.collectionVariables.set('payeeSavingsId', acc.id);",
+                  "pm.collectionVariables.set('payeeAccountNo', acc.accountNo);",
+                  "pm.collectionVariables.set('payeeAccountExternalId', acc.externalId);",
+                  "console.log('payee savings account', acc.id, 'no', acc.accountNo, 'balance', acc.accountBalance);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Payee baseline: balance and latest transaction",
+          "id": "811852d6-f2dc-57cb-88eb-7f2d4e8830d1",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "bluebank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{payeeSavingsId}}?associations=transactions",
+            "description": "Snapshot of the payee's account before paying.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const latest = (s.transactions || [])[0];",
+                  "// Like make-payment.sh -v: only transactions newer than this one count as the payment's",
+                  "pm.collectionVariables.set('payeeBaselineTxId', latest ? latest.id : 0);",
+                  "pm.collectionVariables.set('payeeBalanceBefore', s.summary.accountBalance);",
+                  "console.log('payee balance', s.summary.accountBalance, 'latest tx', latest && latest.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send transfer (channel connector)",
+          "id": "0b2160ab-f8c6-56e5-a076-2ec466b0cd36",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              },
+              {
+                "key": "X-PayeeDFSP-ID",
+                "value": "bluebank"
+              },
+              {
+                "key": "X-CorrelationID",
+                "value": "{{correlationId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "https://channel.{{domain}}/channel/transfer",
+            "description": "`POST /channel/transfer`: what make-payment.sh sends.\n- `Platform-TenantId`: the payer's bank, whose workflow runs (`minimal_mock_fund_transfer_account_lookup-greenbank`).\n- `X-PayeeDFSP-ID`: the payee's bank. bluebank is another bank, so the payment goes through the Mojaloop switch.\n- `X-CorrelationID`: your id for this request (a fresh UUID per send).\n\nAnswers `{\"transactionId\": ...}` once the workflow has started.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"payer\": { \"partyIdInfo\": { \"partyIdType\": \"MSISDN\", \"partyIdentifier\": \"{{payerMsisdn}}\" } },\n    \"payee\": { \"partyIdInfo\": { \"partyIdType\": \"MSISDN\", \"partyIdentifier\": \"{{payeeMsisdn}}\" } },\n    \"amount\": { \"amount\": {{amount}}, \"currency\": \"USD\" }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('correlationId', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200: accepted for processing (not yet paid)', () => pm.response.to.have.status(200));",
+                  "const id = pm.response.json().transactionId;",
+                  "pm.test('a transactionId came back', () => pm.expect(id).to.be.a('string'));",
+                  "pm.collectionVariables.set('transactionId', id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Follow the transfer (operations API)",
+          "id": "e85d3458-4582-5e3b-80ff-1d919f3dd10f",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://ops-bk.{{domain}}/api/v1/transfers?transactionId={{transactionId}}",
+            "description": "BFF `GET /api/v1/transfers?transactionId=`: the transfer as the operations DB records it (what the Ops UI shows).\nPolls until COMPLETED, FAILED or REJECTED. Stores `workflowInstanceKey`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{opsToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Wait between polls (only when this request is being repeated by the runner)",
+                  "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                  "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain() {",
+                  "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                  "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                  "    pm.collectionVariables.set('pollCount', n + 1);",
+                  "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                  "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                  "    return true;",
+                  "}",
+                  "",
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const t = (pm.response.json().content || [])[0];",
+                  "const terminal = t && ['COMPLETED', 'FAILED', 'REJECTED'].includes(t.status);",
+                  "if (!terminal && pollAgain()) {",
+                  "    console.log('transfer status', t ? t.status : '(not in operations DB yet)', '- polling again');",
+                  "} else {",
+                  "    pm.collectionVariables.unset('pollCount');",
+                  "    pm.test('the transfer is in the operations DB', () => pm.expect(t).to.be.an('object'));",
+                  "    pm.test('status COMPLETED', () => pm.expect(t.status, 'statusDetail: ' + t.statusDetail + ' error: ' + t.errorInformation).to.eql('COMPLETED'));",
+                  "    pm.collectionVariables.set('workflowInstanceKey', String(t.workflowInstanceKey));",
+                  "    console.log(`${t.payerDfspId} ${t.payerPartyId} -> ${t.payeeDfspId} ${t.payeePartyId}: ${t.amount} ${t.currency} ${t.status}`);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transfer detail: workflow variables and tasks",
+          "id": "e3e13338-25e9-5e4f-85d4-ea8e2b2c3ad0",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://ops-bk.{{domain}}/api/v1/transfer/{{workflowInstanceKey}}",
+            "description": "BFF `GET /api/v1/transfer/{workflowInstanceKey}`: the transfer plus every Zeebe variable the workflow set\n(quote, party lookup, transfer responses...). Good for seeing what each step did. Open the same instance in\nZeebe Operate at https://zeebe-operate.{{domain}} to see the BPMN path.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{opsToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('has transfer, variables and tasks', () => pm.expect(b).to.include.keys('transfer', 'variables', 'tasks'));",
+                  "console.log((b.variables || []).length, 'variables:', (b.variables || []).map(v => v.name).sort().join(', '));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transfer variables by transactionId",
+          "id": "1b6a02f7-dc12-5efb-a4b6-1e3a00ef7b5c",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://ops-bk.{{domain}}/api/v1/variables/{{transactionId}}",
+            "description": "BFF `GET /api/v1/variables/{transactionId}`: the same workflow variables keyed by name, e.g.\n`transferResponse-PREPARE`, `localQuoteResponse`.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{opsToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "console.log(Object.keys(pm.response.json()).sort().join(', '));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify payer debited (Fineract, greenbank)",
+          "id": "82f6c2d0-5481-5753-abb8-f7e662381ccd",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{payerSavingsId}}?associations=transactions",
+            "description": "make-payment.sh -v: a withdrawal of `amount`, newer than the baseline, on the payer's account.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Wait between polls (only when this request is being repeated by the runner)",
+                  "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                  "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain() {",
+                  "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                  "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                  "    pm.collectionVariables.set('pollCount', n + 1);",
+                  "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                  "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                  "    return true;",
+                  "}",
+                  "",
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const baseline = Number(pm.collectionVariables.get('payerBaselineTxId') || 0);",
+                  "const amount = Number(pm.variables.get('amount'));",
+                  "const fresh = (s.transactions || []).filter(t => t.id > baseline);",
+                  "const match = fresh.find(t => Number(t.amount) === amount);",
+                  "if (!match && pollAgain()) {",
+                  "    console.log('no new withdrawal of', amount, 'yet; polling again');",
+                  "} else {",
+                  "    pm.collectionVariables.unset('pollCount');",
+                  "    pm.test('a new withdrawal of ' + amount + ' on the payer account at ' + pm.variables.get('payerTenantLabel'), () => {",
+                  "        pm.expect(match, 'new transactions: ' + JSON.stringify(fresh.map(t => [t.id, t.amount, t.transactionType.value]))).to.be.an('object');",
+                  "        pm.expect(match.transactionType.value).to.eql('Withdrawal');",
+                  "    });",
+                  "    console.log('payer balance now', s.summary.accountBalance, 'was', pm.collectionVariables.get('payerBalanceBefore'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify payee credited (Fineract, bluebank)",
+          "id": "26dbe2e5-f6d4-5004-ab97-5f9cf3fe93dd",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "bluebank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{payeeSavingsId}}?associations=transactions",
+            "description": "make-payment.sh -v: a deposit of `amount`, newer than the baseline, on the payee's account.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Wait between polls (only when this request is being repeated by the runner)",
+                  "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                  "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain() {",
+                  "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                  "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                  "    pm.collectionVariables.set('pollCount', n + 1);",
+                  "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                  "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                  "    return true;",
+                  "}",
+                  "",
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const baseline = Number(pm.collectionVariables.get('payeeBaselineTxId') || 0);",
+                  "const amount = Number(pm.variables.get('amount'));",
+                  "const fresh = (s.transactions || []).filter(t => t.id > baseline);",
+                  "const match = fresh.find(t => Number(t.amount) === amount);",
+                  "if (!match && pollAgain()) {",
+                  "    console.log('no new deposit of', amount, 'yet; polling again');",
+                  "} else {",
+                  "    pm.collectionVariables.unset('pollCount');",
+                  "    pm.test('a new deposit of ' + amount + ' on the payee account at ' + pm.variables.get('payeeTenantLabel'), () => {",
+                  "        pm.expect(match, 'new transactions: ' + JSON.stringify(fresh.map(t => [t.id, t.amount, t.transactionType.value]))).to.be.an('object');",
+                  "        pm.expect(match.transactionType.value).to.eql('Deposit');",
+                  "    });",
+                  "    console.log('payee balance now', s.summary.accountBalance, 'was', pm.collectionVariables.get('payeeBalanceBefore'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. On-us payment at redbank, closed loop (make-payment.sh -t redbank)",
+      "id": "2b365c1d-f12a-58ca-b24b-cd8b5d2a451f",
+      "description": "redbank is closed-loop: it pays only its own customers, inside the bank, never through the switch (GAZ-381,\nPHEE-486). `X-PayeeDFSP-ID` is redbank itself. The second transfer addresses the payee by savings account\nnumber (`ACCOUNT_ID`, make-payment.sh -A), which the data loader registers as a Fineract interop identifier.",
+      "item": [
+        {
+          "name": "Payee's savings account (redbank)",
+          "id": "9d0df063-a69a-5a07-878b-a8a61c665145",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/clients/{{clPayeeClientId}}/accounts",
+            "description": "Fineract: the on-us payee's accounts.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const acc = (pm.response.json().savingsAccounts || [])[0];",
+                  "pm.test('the client has a savings account', () => pm.expect(acc).to.be.an('object'));",
+                  "pm.collectionVariables.set('clPayeeSavingsId', acc.id);",
+                  "pm.collectionVariables.set('clPayeeAccountNo', acc.accountNo);",
+                  "pm.collectionVariables.set('clPayeeAccountExternalId', acc.externalId);",
+                  "console.log('clPayee savings account', acc.id, 'no', acc.accountNo, 'balance', acc.accountBalance);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Payee baseline (redbank)",
+          "id": "849bb78a-cc3f-5277-a1d1-89ef7eaaf7ae",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{clPayeeSavingsId}}?associations=transactions",
+            "description": "Snapshot of the payee's account before paying.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const latest = (s.transactions || [])[0];",
+                  "// Like make-payment.sh -v: only transactions newer than this one count as the payment's",
+                  "pm.collectionVariables.set('clPayeeBaselineTxId', latest ? latest.id : 0);",
+                  "pm.collectionVariables.set('clPayeeBalanceBefore', s.summary.accountBalance);",
+                  "console.log('clPayee balance', s.summary.accountBalance, 'latest tx', latest && latest.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send on-us transfer by MSISDN",
+          "id": "ea7ef18f-5426-5d33-ae04-7e4376beb302",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "redbank"
+              },
+              {
+                "key": "X-PayeeDFSP-ID",
+                "value": "redbank"
+              },
+              {
+                "key": "X-CorrelationID",
+                "value": "{{correlationId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "https://channel.{{domain}}/channel/transfer",
+            "description": "Payer and payee both at redbank: `Platform-TenantId` and `X-PayeeDFSP-ID` are both redbank.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"payer\": { \"partyIdInfo\": { \"partyIdType\": \"MSISDN\", \"partyIdentifier\": \"{{clPayerMsisdn}}\" } },\n    \"payee\": { \"partyIdInfo\": { \"partyIdType\": \"MSISDN\", \"partyIdentifier\": \"{{clPayeeMsisdn}}\" } },\n    \"amount\": { \"amount\": {{amount}}, \"currency\": \"USD\" }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('correlationId', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200: accepted for processing (not yet paid)', () => pm.response.to.have.status(200));",
+                  "const id = pm.response.json().transactionId;",
+                  "pm.test('a transactionId came back', () => pm.expect(id).to.be.a('string'));",
+                  "pm.collectionVariables.set('transactionId', id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Follow the on-us transfer",
+          "id": "2f2285bd-717e-5673-91bd-0332cc2e194e",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://ops-bk.{{domain}}/api/v1/transfers?transactionId={{transactionId}}",
+            "description": "Polls the operations DB until the transfer ends.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{opsToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Wait between polls (only when this request is being repeated by the runner)",
+                  "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                  "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain() {",
+                  "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                  "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                  "    pm.collectionVariables.set('pollCount', n + 1);",
+                  "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                  "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                  "    return true;",
+                  "}",
+                  "",
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const t = (pm.response.json().content || [])[0];",
+                  "const terminal = t && ['COMPLETED', 'FAILED', 'REJECTED'].includes(t.status);",
+                  "if (!terminal && pollAgain()) {",
+                  "    console.log('transfer status', t ? t.status : '(not in operations DB yet)', '- polling again');",
+                  "} else {",
+                  "    pm.collectionVariables.unset('pollCount');",
+                  "    pm.test('the transfer is in the operations DB', () => pm.expect(t).to.be.an('object'));",
+                  "    pm.test('status COMPLETED', () => pm.expect(t.status, 'statusDetail: ' + t.statusDetail + ' error: ' + t.errorInformation).to.eql('COMPLETED'));",
+                  "    pm.collectionVariables.set('workflowInstanceKey', String(t.workflowInstanceKey));",
+                  "    console.log(`${t.payerDfspId} ${t.payerPartyId} -> ${t.payeeDfspId} ${t.payeePartyId}: ${t.amount} ${t.currency} ${t.status}`);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify payee credited (redbank)",
+          "id": "b5b0c396-634d-51c1-ae88-d25753c6fa75",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{clPayeeSavingsId}}?associations=transactions",
+            "description": "A deposit of `amount`, newer than the baseline.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Wait between polls (only when this request is being repeated by the runner)",
+                  "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                  "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain() {",
+                  "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                  "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                  "    pm.collectionVariables.set('pollCount', n + 1);",
+                  "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                  "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                  "    return true;",
+                  "}",
+                  "",
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const baseline = Number(pm.collectionVariables.get('clPayeeBaselineTxId') || 0);",
+                  "const amount = Number(pm.variables.get('amount'));",
+                  "const fresh = (s.transactions || []).filter(t => t.id > baseline);",
+                  "const match = fresh.find(t => Number(t.amount) === amount);",
+                  "if (!match && pollAgain()) {",
+                  "    console.log('no new deposit of', amount, 'yet; polling again');",
+                  "} else {",
+                  "    pm.collectionVariables.unset('pollCount');",
+                  "    pm.test('a new deposit of ' + amount + ' on the clPayee account at ' + pm.variables.get('closedLoopTenantLabel'), () => {",
+                  "        pm.expect(match, 'new transactions: ' + JSON.stringify(fresh.map(t => [t.id, t.amount, t.transactionType.value]))).to.be.an('object');",
+                  "        pm.expect(match.transactionType.value).to.eql('Deposit');",
+                  "    });",
+                  "    console.log('clPayee balance now', s.summary.accountBalance, 'was', pm.collectionVariables.get('clPayeeBalanceBefore'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Payee baseline again (for the ACCOUNT_ID payment)",
+          "id": "5d1043b3-dcba-551c-887d-306de9f4956b",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{clPayeeSavingsId}}?associations=transactions",
+            "description": "New snapshot, so the next check finds the second payment.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const latest = (s.transactions || [])[0];",
+                  "// Like make-payment.sh -v: only transactions newer than this one count as the payment's",
+                  "pm.collectionVariables.set('clPayeeBaselineTxId', latest ? latest.id : 0);",
+                  "pm.collectionVariables.set('clPayeeBalanceBefore', s.summary.accountBalance);",
+                  "console.log('clPayee balance', s.summary.accountBalance, 'latest tx', latest && latest.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Send on-us transfer by account number (ACCOUNT_ID)",
+          "id": "cf3bc5c9-2008-54b0-b611-0fbfec812fb7",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "redbank"
+              },
+              {
+                "key": "X-PayeeDFSP-ID",
+                "value": "redbank"
+              },
+              {
+                "key": "X-CorrelationID",
+                "value": "{{correlationId}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "https://channel.{{domain}}/channel/transfer",
+            "description": "make-payment.sh -A: the payee is `{\"partyIdType\": \"ACCOUNT_ID\", \"partyIdentifier\": \"<savings account number>\"}`.\nredbank's own payee lookup resolves it through Fineract's interop identifiers.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"payer\": { \"partyIdInfo\": { \"partyIdType\": \"MSISDN\", \"partyIdentifier\": \"{{clPayerMsisdn}}\" } },\n    \"payee\": { \"partyIdInfo\": { \"partyIdType\": \"ACCOUNT_ID\", \"partyIdentifier\": \"{{clPayeeAccountNo}}\" } },\n    \"amount\": { \"amount\": {{amount}}, \"currency\": \"USD\" }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('correlationId', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200: accepted for processing (not yet paid)', () => pm.response.to.have.status(200));",
+                  "const id = pm.response.json().transactionId;",
+                  "pm.test('a transactionId came back', () => pm.expect(id).to.be.a('string'));",
+                  "pm.collectionVariables.set('transactionId', id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Follow the ACCOUNT_ID transfer",
+          "id": "ee05ee42-9c7b-54b3-8521-e26c96964b69",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://ops-bk.{{domain}}/api/v1/transfers?transactionId={{transactionId}}",
+            "description": "Polls the operations DB until the transfer ends.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{opsToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Wait between polls (only when this request is being repeated by the runner)",
+                  "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                  "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain() {",
+                  "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                  "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                  "    pm.collectionVariables.set('pollCount', n + 1);",
+                  "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                  "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                  "    return true;",
+                  "}",
+                  "",
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const t = (pm.response.json().content || [])[0];",
+                  "const terminal = t && ['COMPLETED', 'FAILED', 'REJECTED'].includes(t.status);",
+                  "if (!terminal && pollAgain()) {",
+                  "    console.log('transfer status', t ? t.status : '(not in operations DB yet)', '- polling again');",
+                  "} else {",
+                  "    pm.collectionVariables.unset('pollCount');",
+                  "    pm.test('the transfer is in the operations DB', () => pm.expect(t).to.be.an('object'));",
+                  "    pm.test('status COMPLETED', () => pm.expect(t.status, 'statusDetail: ' + t.statusDetail + ' error: ' + t.errorInformation).to.eql('COMPLETED'));",
+                  "    pm.collectionVariables.set('workflowInstanceKey', String(t.workflowInstanceKey));",
+                  "    console.log(`${t.payerDfspId} ${t.payerPartyId} -> ${t.payeeDfspId} ${t.payeePartyId}: ${t.amount} ${t.currency} ${t.status}`);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Verify payee credited again (redbank)",
+          "id": "55382632-d7c3-5b0f-8d0e-5579875d7ac8",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "redbank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/savingsaccounts/{{clPayeeSavingsId}}?associations=transactions",
+            "description": "A second deposit of `amount`.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Wait between polls (only when this request is being repeated by the runner)",
+                  "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                  "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                  "}"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "function pollAgain() {",
+                  "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                  "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                  "    pm.collectionVariables.set('pollCount', n + 1);",
+                  "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                  "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                  "    return true;",
+                  "}",
+                  "",
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const s = pm.response.json();",
+                  "const baseline = Number(pm.collectionVariables.get('clPayeeBaselineTxId') || 0);",
+                  "const amount = Number(pm.variables.get('amount'));",
+                  "const fresh = (s.transactions || []).filter(t => t.id > baseline);",
+                  "const match = fresh.find(t => Number(t.amount) === amount);",
+                  "if (!match && pollAgain()) {",
+                  "    console.log('no new deposit of', amount, 'yet; polling again');",
+                  "} else {",
+                  "    pm.collectionVariables.unset('pollCount');",
+                  "    pm.test('a new deposit of ' + amount + ' on the clPayee account at ' + pm.variables.get('closedLoopTenantLabel'), () => {",
+                  "        pm.expect(match, 'new transactions: ' + JSON.stringify(fresh.map(t => [t.id, t.amount, t.transactionType.value]))).to.be.an('object');",
+                  "        pm.expect(match.transactionType.value).to.eql('Deposit');",
+                  "    });",
+                  "    console.log('clPayee balance now', s.summary.accountBalance, 'was', pm.collectionVariables.get('clPayeeBalanceBefore'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Batch payments (submit-batch.py, verify-batches.py)",
+      "id": "404915d2-ee55-58cb-be1c-42901e861ac8",
+      "description": "The five scenarios of `src/utils/batch/verify-batches.py`, each as: sign \u2192 submit \u2192 poll summary \u2192 list\ntransfers \u2192 read the result push.\n\nBefore every run: `postman/fresh-batch-csvs.sh` (writes one CSV per scenario to `postman/data/`, each with fresh\nrequest_ids, as submit-batch.py does for every submission; reused request_ids break batches) and, for the last request of each scenario, `postman/port-forward.sh`. In Postman, set\nSettings \u2192 General \u2192 Working directory to the repo's `postman/` folder so the CSV paths resolve.",
+      "item": [
+        {
+          "name": "4a. Mojaloop batch at greenbank",
+          "id": "ff0c2ee3-bebb-5bfc-9a0c-5c5e8ddf6b3c",
+          "description": "MOJALOOP rows: greenbank customers paying bluebank customers through the switch.",
+          "item": [
+            {
+              "name": "Sign the batch file (operations API)",
+              "id": "f966ba02-8458-5c70-aae1-5601043de4f8",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "privateKey",
+                    "value": "{{batchPrivateKey}}"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/util/x-signature",
+                "description": "BFF `POST /api/v1/util/x-signature`: signs `\"<X-CorrelationID>:<tenant>:<file content>\"` with `privateKey`.\nbulk-processor checks the same string against `X-Signature`, so the correlation id, tenant and file must be the\nsame in the next request.\n\nFile: `postman/data/4a-mojaloop.csv`, written by `postman/fresh-batch-csvs.sh`. Run the script before every run: bulk-processor\nkeys transfers by request_id, so a batch that reuses earlier request_ids is counted under the earlier batch or never\ncompletes. Each scenario has its own file for the same reason.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4a-mojaloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set('batchCorrelationId', pm.variables.replaceIn('{{$guid}}'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const sig = pm.response.text().trim();",
+                      "pm.test('a signature came back', () => pm.expect(sig.length).to.be.above(100));",
+                      "pm.collectionVariables.set('xSignature', sig);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Submit the batch (bulk-processor)",
+              "id": "f99a548d-f9d6-5f25-b959-1de0ab88993c",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Signature",
+                    "value": "{{xSignature}}"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  },
+                  {
+                    "key": "type",
+                    "value": "csv"
+                  },
+                  {
+                    "key": "filename",
+                    "value": "4a-mojaloop.csv"
+                  },
+                  {
+                    "key": "X-CallbackURL",
+                    "value": "{{sourceBbInCluster}}/batches/{{batchCorrelationId}}/callback"
+                  },
+                  {
+                    "key": "Purpose",
+                    "value": "Batch payment"
+                  }
+                ],
+                "url": "https://bulk-processor.{{domain}}/batchtransactions",
+                "description": "bulk-processor `POST /batchtransactions` (multipart, `type: csv`). Headers as submit-batch.py sends them:\n`X-CallbackURL` points at Gazelle's source-BB stand-in, which stores the result push for the last request in\nthis folder.\n\nAnswers 202 with `PollingPath: /batch/Summary/<batchId>`.",
+                "auth": {
+                  "type": "noauth"
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4a-mojaloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202: batch accepted', () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "const b = pm.response.json();",
+                      "pm.test('a PollingPath came back', () => pm.expect(b.PollingPath).to.match(/\\/batch\\/Summary\\//));",
+                      "pm.collectionVariables.set('batchId', b.PollingPath.split('/').pop());",
+                      "console.log('batchId', pm.collectionVariables.get('batchId'), 'correlationId', pm.collectionVariables.get('batchCorrelationId'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Poll the batch summary",
+              "id": "a10b6eec-0b1b-505d-ae49-1abc2816ab04",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/{{batchId}}?command=aggregate",
+                "description": "BFF `GET /api/v1/batch/{batchId}?command=aggregate`: verify-batches.py's check. Finished when `total > 0` and\n`ongoing == 0`; passes when every row was paid and `notes` doesn't start with \"Failed Batch Request\".",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "// 404 until the batch reaches the operations DB",
+                      "const s = pm.response.code === 200 ? pm.response.json() : {};",
+                      "const finished = s.total > 0 && s.ongoing === 0;",
+                      "if (!finished && pollAgain()) {",
+                      "    console.log(pm.response.code === 200 ? `batch: ${s.successful}/${s.total} paid, ${s.ongoing} ongoing - polling again`",
+                      "                                        : 'batch not in the operations DB yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "    pm.test('the batch finished (ongoing == 0)', () => pm.expect(finished, JSON.stringify(s)).to.be.true);",
+                      "    pm.test(\"the batch's own flow did not fail\", () => pm.expect(String(s.notes || '')).to.not.match(/^Failed Batch Request/));",
+                      "    pm.test('every row paid', () => pm.expect(s.successful, `failed ${s.failed}`).to.eql(s.total));",
+                      "    console.log(`batch ${s.batchId}: ${s.successful}/${s.total} paid, failed ${s.failed}, amount ${s.totalAmount}`);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch transfers",
+              "id": "bf29c440-e0b4-5056-b9ca-0698cc9bdd20",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/detail?batchId={{batchId}}&pageSize=20",
+                "description": "BFF `GET /api/v1/batch/detail`: one transfer per row, with its status.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const rows = pm.response.json().content || [];",
+                      "pm.test('the batch has transfers', () => pm.expect(rows).to.not.be.empty);",
+                      "rows.forEach(r => console.log(`${r.payerPartyId} -> ${r.payeeDfspId} ${r.payeePartyId}: ${r.amount} ${r.status}`));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch result pushed to the source BB (port-forward)",
+              "id": "fd85a276-3702-519a-a81c-884cbc3dfef3",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{sourceBbUrl}}/batches/{{batchCorrelationId}}/callback",
+                "description": "The stand-in's `GET /batches/{correlationId}/callback` returns the last result bulk-processor POSTed to\n`X-CallbackURL`. Not on an ingress: run `postman/port-forward.sh` first.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "if (pm.response.code === 404 && pollAgain()) {",
+                      "    console.log('no callback yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('bulk-processor pushed the batch result to the source BB', () => pm.response.to.have.status(200));",
+                      "    console.log(pm.response.text());",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "4b. Closed-loop batch at redbank",
+          "id": "9087f169-8274-54fa-b4bb-1ec1cc8cac60",
+          "description": "CLOSEDLOOP rows: redbank paying its own customers, on-us.",
+          "item": [
+            {
+              "name": "Sign the batch file (operations API)",
+              "id": "8d64baed-bde8-5697-ab6d-f86250ffebbe",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "privateKey",
+                    "value": "{{batchPrivateKey}}"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/util/x-signature",
+                "description": "BFF `POST /api/v1/util/x-signature`: signs `\"<X-CorrelationID>:<tenant>:<file content>\"` with `privateKey`.\nbulk-processor checks the same string against `X-Signature`, so the correlation id, tenant and file must be the\nsame in the next request.\n\nFile: `postman/data/4b-closedloop.csv`, written by `postman/fresh-batch-csvs.sh`. Run the script before every run: bulk-processor\nkeys transfers by request_id, so a batch that reuses earlier request_ids is counted under the earlier batch or never\ncompletes. Each scenario has its own file for the same reason.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4b-closedloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set('batchCorrelationId', pm.variables.replaceIn('{{$guid}}'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const sig = pm.response.text().trim();",
+                      "pm.test('a signature came back', () => pm.expect(sig.length).to.be.above(100));",
+                      "pm.collectionVariables.set('xSignature', sig);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Submit the batch (bulk-processor)",
+              "id": "412ebabf-9ad5-5bd1-be8d-f115fdb20b30",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Signature",
+                    "value": "{{xSignature}}"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  },
+                  {
+                    "key": "type",
+                    "value": "csv"
+                  },
+                  {
+                    "key": "filename",
+                    "value": "4b-closedloop.csv"
+                  },
+                  {
+                    "key": "X-CallbackURL",
+                    "value": "{{sourceBbInCluster}}/batches/{{batchCorrelationId}}/callback"
+                  },
+                  {
+                    "key": "Purpose",
+                    "value": "Batch payment"
+                  }
+                ],
+                "url": "https://bulk-processor.{{domain}}/batchtransactions",
+                "description": "bulk-processor `POST /batchtransactions` (multipart, `type: csv`). Headers as submit-batch.py sends them:\n`X-CallbackURL` points at Gazelle's source-BB stand-in, which stores the result push for the last request in\nthis folder.\n\nAnswers 202 with `PollingPath: /batch/Summary/<batchId>`.",
+                "auth": {
+                  "type": "noauth"
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4b-closedloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202: batch accepted', () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "const b = pm.response.json();",
+                      "pm.test('a PollingPath came back', () => pm.expect(b.PollingPath).to.match(/\\/batch\\/Summary\\//));",
+                      "pm.collectionVariables.set('batchId', b.PollingPath.split('/').pop());",
+                      "console.log('batchId', pm.collectionVariables.get('batchId'), 'correlationId', pm.collectionVariables.get('batchCorrelationId'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Poll the batch summary",
+              "id": "6721366c-0045-5add-a49b-3980169ffc75",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/{{batchId}}?command=aggregate",
+                "description": "BFF `GET /api/v1/batch/{batchId}?command=aggregate`: verify-batches.py's check. Finished when `total > 0` and\n`ongoing == 0`; passes when every row was paid and `notes` doesn't start with \"Failed Batch Request\".",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "// 404 until the batch reaches the operations DB",
+                      "const s = pm.response.code === 200 ? pm.response.json() : {};",
+                      "const finished = s.total > 0 && s.ongoing === 0;",
+                      "if (!finished && pollAgain()) {",
+                      "    console.log(pm.response.code === 200 ? `batch: ${s.successful}/${s.total} paid, ${s.ongoing} ongoing - polling again`",
+                      "                                        : 'batch not in the operations DB yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "    pm.test('the batch finished (ongoing == 0)', () => pm.expect(finished, JSON.stringify(s)).to.be.true);",
+                      "    pm.test(\"the batch's own flow did not fail\", () => pm.expect(String(s.notes || '')).to.not.match(/^Failed Batch Request/));",
+                      "    pm.test('every row paid', () => pm.expect(s.successful, `failed ${s.failed}`).to.eql(s.total));",
+                      "    console.log(`batch ${s.batchId}: ${s.successful}/${s.total} paid, failed ${s.failed}, amount ${s.totalAmount}`);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch transfers",
+              "id": "5e5482e7-2191-5afc-97cd-0d7aa6857edf",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/detail?batchId={{batchId}}&pageSize=20",
+                "description": "BFF `GET /api/v1/batch/detail`: one transfer per row, with its status.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const rows = pm.response.json().content || [];",
+                      "pm.test('the batch has transfers', () => pm.expect(rows).to.not.be.empty);",
+                      "rows.forEach(r => console.log(`${r.payerPartyId} -> ${r.payeeDfspId} ${r.payeePartyId}: ${r.amount} ${r.status}`));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch result pushed to the source BB (port-forward)",
+              "id": "50b094d5-8715-562e-a8e7-352c1500908b",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{sourceBbUrl}}/batches/{{batchCorrelationId}}/callback",
+                "description": "The stand-in's `GET /batches/{correlationId}/callback` returns the last result bulk-processor POSTed to\n`X-CallbackURL`. Not on an ingress: run `postman/port-forward.sh` first.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "if (pm.response.code === 404 && pollAgain()) {",
+                      "    console.log('no callback yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('bulk-processor pushed the batch result to the source BB', () => pm.response.to.have.status(200));",
+                      "    console.log(pm.response.text());",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "4c. GovStack Mojaloop batch at greenbank",
+          "id": "80156346-8c2b-5bff-8af4-5eb71b0cfa71",
+          "description": "As 4a, with `X-Registering-Institution-ID`: payees are looked up in identity-account-mapper.",
+          "item": [
+            {
+              "name": "Sign the batch file (operations API)",
+              "id": "06181608-cba1-58f3-9ae5-857584e400c5",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "privateKey",
+                    "value": "{{batchPrivateKey}}"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/util/x-signature",
+                "description": "BFF `POST /api/v1/util/x-signature`: signs `\"<X-CorrelationID>:<tenant>:<file content>\"` with `privateKey`.\nbulk-processor checks the same string against `X-Signature`, so the correlation id, tenant and file must be the\nsame in the next request.\n\nFile: `postman/data/4c-govstack-mojaloop.csv`, written by `postman/fresh-batch-csvs.sh`. Run the script before every run: bulk-processor\nkeys transfers by request_id, so a batch that reuses earlier request_ids is counted under the earlier batch or never\ncompletes. Each scenario has its own file for the same reason.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4c-govstack-mojaloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set('batchCorrelationId', pm.variables.replaceIn('{{$guid}}'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const sig = pm.response.text().trim();",
+                      "pm.test('a signature came back', () => pm.expect(sig.length).to.be.above(100));",
+                      "pm.collectionVariables.set('xSignature', sig);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Submit the batch (bulk-processor)",
+              "id": "43776000-591d-5524-bf7b-cf48a0628f59",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Signature",
+                    "value": "{{xSignature}}"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  },
+                  {
+                    "key": "type",
+                    "value": "csv"
+                  },
+                  {
+                    "key": "filename",
+                    "value": "4c-govstack-mojaloop.csv"
+                  },
+                  {
+                    "key": "X-CallbackURL",
+                    "value": "{{sourceBbInCluster}}/batches/{{batchCorrelationId}}/callback"
+                  },
+                  {
+                    "key": "Purpose",
+                    "value": "Batch payment"
+                  },
+                  {
+                    "key": "X-Registering-Institution-ID",
+                    "value": "greenbank"
+                  }
+                ],
+                "url": "https://bulk-processor.{{domain}}/batchtransactions",
+                "description": "bulk-processor `POST /batchtransactions` (multipart, `type: csv`). Headers as submit-batch.py sends them:\n`X-CallbackURL` points at Gazelle's source-BB stand-in, which stores the result push for the last request in\nthis folder. GovStack mode: `X-Registering-Institution-ID` makes bulk-processor look each payee up in identity-account-mapper and split the batch by payee bank.\n\nAnswers 202 with `PollingPath: /batch/Summary/<batchId>`.",
+                "auth": {
+                  "type": "noauth"
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4c-govstack-mojaloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202: batch accepted', () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "const b = pm.response.json();",
+                      "pm.test('a PollingPath came back', () => pm.expect(b.PollingPath).to.match(/\\/batch\\/Summary\\//));",
+                      "pm.collectionVariables.set('batchId', b.PollingPath.split('/').pop());",
+                      "console.log('batchId', pm.collectionVariables.get('batchId'), 'correlationId', pm.collectionVariables.get('batchCorrelationId'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Poll the batch summary",
+              "id": "60ebd366-51a6-5ea4-9223-19287e8c15ea",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/{{batchId}}?command=aggregate",
+                "description": "BFF `GET /api/v1/batch/{batchId}?command=aggregate`: verify-batches.py's check. Finished when `total > 0` and\n`ongoing == 0`; passes when every row was paid and `notes` doesn't start with \"Failed Batch Request\".",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "// 404 until the batch reaches the operations DB",
+                      "const s = pm.response.code === 200 ? pm.response.json() : {};",
+                      "const finished = s.total > 0 && s.ongoing === 0;",
+                      "if (!finished && pollAgain()) {",
+                      "    console.log(pm.response.code === 200 ? `batch: ${s.successful}/${s.total} paid, ${s.ongoing} ongoing - polling again`",
+                      "                                        : 'batch not in the operations DB yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "    pm.test('the batch finished (ongoing == 0)', () => pm.expect(finished, JSON.stringify(s)).to.be.true);",
+                      "    pm.test(\"the batch's own flow did not fail\", () => pm.expect(String(s.notes || '')).to.not.match(/^Failed Batch Request/));",
+                      "    pm.test('every row paid', () => pm.expect(s.successful, `failed ${s.failed}`).to.eql(s.total));",
+                      "    console.log(`batch ${s.batchId}: ${s.successful}/${s.total} paid, failed ${s.failed}, amount ${s.totalAmount}`);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch transfers",
+              "id": "4b36b85b-5840-5d1a-a79c-b1d80c94e19b",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/detail?batchId={{batchId}}&pageSize=20",
+                "description": "BFF `GET /api/v1/batch/detail`: one transfer per row, with its status.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const rows = pm.response.json().content || [];",
+                      "pm.test('the batch has transfers', () => pm.expect(rows).to.not.be.empty);",
+                      "rows.forEach(r => console.log(`${r.payerPartyId} -> ${r.payeeDfspId} ${r.payeePartyId}: ${r.amount} ${r.status}`));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch result pushed to the source BB (port-forward)",
+              "id": "af0adc4b-7ed6-57a2-9dd3-6120edca9a99",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{sourceBbUrl}}/batches/{{batchCorrelationId}}/callback",
+                "description": "The stand-in's `GET /batches/{correlationId}/callback` returns the last result bulk-processor POSTed to\n`X-CallbackURL`. Not on an ingress: run `postman/port-forward.sh` first.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "if (pm.response.code === 404 && pollAgain()) {",
+                      "    console.log('no callback yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('bulk-processor pushed the batch result to the source BB', () => pm.response.to.have.status(200));",
+                      "    console.log(pm.response.text());",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "4d. GovStack closed-loop batch at redbank",
+          "id": "0d45f9c2-ee6f-5498-82f2-4febcbe913ec",
+          "description": "As 4b, with identity-account-mapper lookup.",
+          "item": [
+            {
+              "name": "Sign the batch file (operations API)",
+              "id": "632dea32-bade-57c5-84cd-58d74686acd8",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "privateKey",
+                    "value": "{{batchPrivateKey}}"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/util/x-signature",
+                "description": "BFF `POST /api/v1/util/x-signature`: signs `\"<X-CorrelationID>:<tenant>:<file content>\"` with `privateKey`.\nbulk-processor checks the same string against `X-Signature`, so the correlation id, tenant and file must be the\nsame in the next request.\n\nFile: `postman/data/4d-govstack-closedloop.csv`, written by `postman/fresh-batch-csvs.sh`. Run the script before every run: bulk-processor\nkeys transfers by request_id, so a batch that reuses earlier request_ids is counted under the earlier batch or never\ncompletes. Each scenario has its own file for the same reason.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4d-govstack-closedloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set('batchCorrelationId', pm.variables.replaceIn('{{$guid}}'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const sig = pm.response.text().trim();",
+                      "pm.test('a signature came back', () => pm.expect(sig.length).to.be.above(100));",
+                      "pm.collectionVariables.set('xSignature', sig);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Submit the batch (bulk-processor)",
+              "id": "46de2f30-9f5b-5dfd-b8d4-b31f10821da2",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Signature",
+                    "value": "{{xSignature}}"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  },
+                  {
+                    "key": "type",
+                    "value": "csv"
+                  },
+                  {
+                    "key": "filename",
+                    "value": "4d-govstack-closedloop.csv"
+                  },
+                  {
+                    "key": "X-CallbackURL",
+                    "value": "{{sourceBbInCluster}}/batches/{{batchCorrelationId}}/callback"
+                  },
+                  {
+                    "key": "Purpose",
+                    "value": "Batch payment"
+                  },
+                  {
+                    "key": "X-Registering-Institution-ID",
+                    "value": "redbank"
+                  }
+                ],
+                "url": "https://bulk-processor.{{domain}}/batchtransactions",
+                "description": "bulk-processor `POST /batchtransactions` (multipart, `type: csv`). Headers as submit-batch.py sends them:\n`X-CallbackURL` points at Gazelle's source-BB stand-in, which stores the result push for the last request in\nthis folder. GovStack mode: `X-Registering-Institution-ID` makes bulk-processor look each payee up in identity-account-mapper and split the batch by payee bank.\n\nAnswers 202 with `PollingPath: /batch/Summary/<batchId>`.",
+                "auth": {
+                  "type": "noauth"
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4d-govstack-closedloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202: batch accepted', () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "const b = pm.response.json();",
+                      "pm.test('a PollingPath came back', () => pm.expect(b.PollingPath).to.match(/\\/batch\\/Summary\\//));",
+                      "pm.collectionVariables.set('batchId', b.PollingPath.split('/').pop());",
+                      "console.log('batchId', pm.collectionVariables.get('batchId'), 'correlationId', pm.collectionVariables.get('batchCorrelationId'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Poll the batch summary",
+              "id": "dc423de9-c878-576b-a1f0-9013bb88de06",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/{{batchId}}?command=aggregate",
+                "description": "BFF `GET /api/v1/batch/{batchId}?command=aggregate`: verify-batches.py's check. Finished when `total > 0` and\n`ongoing == 0`; passes when every row was paid and `notes` doesn't start with \"Failed Batch Request\".",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "// 404 until the batch reaches the operations DB",
+                      "const s = pm.response.code === 200 ? pm.response.json() : {};",
+                      "const finished = s.total > 0 && s.ongoing === 0;",
+                      "if (!finished && pollAgain()) {",
+                      "    console.log(pm.response.code === 200 ? `batch: ${s.successful}/${s.total} paid, ${s.ongoing} ongoing - polling again`",
+                      "                                        : 'batch not in the operations DB yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "    pm.test('the batch finished (ongoing == 0)', () => pm.expect(finished, JSON.stringify(s)).to.be.true);",
+                      "    pm.test(\"the batch's own flow did not fail\", () => pm.expect(String(s.notes || '')).to.not.match(/^Failed Batch Request/));",
+                      "    pm.test('every row paid', () => pm.expect(s.successful, `failed ${s.failed}`).to.eql(s.total));",
+                      "    console.log(`batch ${s.batchId}: ${s.successful}/${s.total} paid, failed ${s.failed}, amount ${s.totalAmount}`);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch transfers",
+              "id": "570d28fa-5c77-56bd-9d42-859d260b4944",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "redbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/detail?batchId={{batchId}}&pageSize=20",
+                "description": "BFF `GET /api/v1/batch/detail`: one transfer per row, with its status.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const rows = pm.response.json().content || [];",
+                      "pm.test('the batch has transfers', () => pm.expect(rows).to.not.be.empty);",
+                      "rows.forEach(r => console.log(`${r.payerPartyId} -> ${r.payeeDfspId} ${r.payeePartyId}: ${r.amount} ${r.status}`));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch result pushed to the source BB (port-forward)",
+              "id": "10314816-0fb3-5a37-8354-27e7f259cb3e",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{sourceBbUrl}}/batches/{{batchCorrelationId}}/callback",
+                "description": "The stand-in's `GET /batches/{correlationId}/callback` returns the last result bulk-processor POSTed to\n`X-CallbackURL`. Not on an ingress: run `postman/port-forward.sh` first.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "if (pm.response.code === 404 && pollAgain()) {",
+                      "    console.log('no callback yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('bulk-processor pushed the batch result to the source BB', () => pm.response.to.have.status(200));",
+                      "    console.log(pm.response.text());",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "4e. Programme batch: SocialWelfare pays redbank customers",
+          "id": "2c4405c9-0eed-5e81-8913-29f9d15ba9e6",
+          "description": "Submitted to greenbank (the programme's bank) with `X-Program-ID: SocialWelfare`. The CLOSEDLOOP rows are paid\nfrom the programme's account at redbank, on-us (GAZ-381, PHEE-486). Results are read from greenbank.",
+          "item": [
+            {
+              "name": "Sign the batch file (operations API)",
+              "id": "f319582c-0b86-5b9d-bb3f-b41809e14703",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "privateKey",
+                    "value": "{{batchPrivateKey}}"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/util/x-signature",
+                "description": "BFF `POST /api/v1/util/x-signature`: signs `\"<X-CorrelationID>:<tenant>:<file content>\"` with `privateKey`.\nbulk-processor checks the same string against `X-Signature`, so the correlation id, tenant and file must be the\nsame in the next request.\n\nFile: `postman/data/4e-programme-closedloop.csv`, written by `postman/fresh-batch-csvs.sh`. Run the script before every run: bulk-processor\nkeys transfers by request_id, so a batch that reuses earlier request_ids is counted under the earlier batch or never\ncompletes. Each scenario has its own file for the same reason.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4e-programme-closedloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.collectionVariables.set('batchCorrelationId', pm.variables.replaceIn('{{$guid}}'));"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const sig = pm.response.text().trim();",
+                      "pm.test('a signature came back', () => pm.expect(sig.length).to.be.above(100));",
+                      "pm.collectionVariables.set('xSignature', sig);"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Submit the batch (bulk-processor)",
+              "id": "2257ce8f-730e-5100-9245-0f8f0db72455",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Signature",
+                    "value": "{{xSignature}}"
+                  },
+                  {
+                    "key": "X-CorrelationID",
+                    "value": "{{batchCorrelationId}}"
+                  },
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  },
+                  {
+                    "key": "type",
+                    "value": "csv"
+                  },
+                  {
+                    "key": "filename",
+                    "value": "4e-programme-closedloop.csv"
+                  },
+                  {
+                    "key": "X-CallbackURL",
+                    "value": "{{sourceBbInCluster}}/batches/{{batchCorrelationId}}/callback"
+                  },
+                  {
+                    "key": "Purpose",
+                    "value": "Batch payment"
+                  },
+                  {
+                    "key": "X-Registering-Institution-ID",
+                    "value": "greenbank"
+                  },
+                  {
+                    "key": "X-Program-ID",
+                    "value": "{{programmeId}}"
+                  }
+                ],
+                "url": "https://bulk-processor.{{domain}}/batchtransactions",
+                "description": "bulk-processor `POST /batchtransactions` (multipart, `type: csv`). Headers as submit-batch.py sends them:\n`X-CallbackURL` points at Gazelle's source-BB stand-in, which stores the result push for the last request in\nthis folder. GovStack mode: `X-Registering-Institution-ID` makes bulk-processor look each payee up in identity-account-mapper and split the batch by payee bank. `X-Program-ID` makes it a programme batch: rows are paid from the programme account, and CLOSEDLOOP rows are handed to the payee bank (redbank) and paid there, on-us.\n\nAnswers 202 with `PollingPath: /batch/Summary/<batchId>`.",
+                "auth": {
+                  "type": "noauth"
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "data",
+                      "type": "file",
+                      "src": "data/4e-programme-closedloop.csv"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 202: batch accepted', () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));",
+                      "const b = pm.response.json();",
+                      "pm.test('a PollingPath came back', () => pm.expect(b.PollingPath).to.match(/\\/batch\\/Summary\\//));",
+                      "pm.collectionVariables.set('batchId', b.PollingPath.split('/').pop());",
+                      "console.log('batchId', pm.collectionVariables.get('batchId'), 'correlationId', pm.collectionVariables.get('batchCorrelationId'));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Poll the batch summary",
+              "id": "3801b7fa-7880-5b54-946b-c380f10f2a57",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/{{batchId}}?command=aggregate",
+                "description": "BFF `GET /api/v1/batch/{batchId}?command=aggregate`: verify-batches.py's check. Finished when `total > 0` and\n`ongoing == 0`; passes when every row was paid and `notes` doesn't start with \"Failed Batch Request\".",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "// 404 until the batch reaches the operations DB",
+                      "const s = pm.response.code === 200 ? pm.response.json() : {};",
+                      "const finished = s.total > 0 && s.ongoing === 0;",
+                      "if (!finished && pollAgain()) {",
+                      "    console.log(pm.response.code === 200 ? `batch: ${s.successful}/${s.total} paid, ${s.ongoing} ongoing - polling again`",
+                      "                                        : 'batch not in the operations DB yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "    pm.test('the batch finished (ongoing == 0)', () => pm.expect(finished, JSON.stringify(s)).to.be.true);",
+                      "    pm.test(\"the batch's own flow did not fail\", () => pm.expect(String(s.notes || '')).to.not.match(/^Failed Batch Request/));",
+                      "    pm.test('every row paid', () => pm.expect(s.successful, `failed ${s.failed}`).to.eql(s.total));",
+                      "    console.log(`batch ${s.batchId}: ${s.successful}/${s.total} paid, failed ${s.failed}, amount ${s.totalAmount}`);",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch transfers",
+              "id": "c9a8261f-4b99-5397-ad5a-e6f31cc850c5",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "Platform-TenantId",
+                    "value": "greenbank"
+                  }
+                ],
+                "url": "https://ops-bk.{{domain}}/api/v1/batch/detail?batchId={{batchId}}&pageSize=20",
+                "description": "BFF `GET /api/v1/batch/detail`: one transfer per row, with its status.",
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{opsToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                      "const rows = pm.response.json().content || [];",
+                      "pm.test('the batch has transfers', () => pm.expect(rows).to.not.be.empty);",
+                      "rows.forEach(r => console.log(`${r.payerPartyId} -> ${r.payeeDfspId} ${r.payeePartyId}: ${r.amount} ${r.status}`));"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Batch result pushed to the source BB (port-forward)",
+              "id": "cae614cf-7f22-5023-8644-ea6e9852e4cb",
+              "protocolProfileBehavior": {
+                "strictSSL": false
+              },
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": "{{sourceBbUrl}}/batches/{{batchCorrelationId}}/callback",
+                "description": "The stand-in's `GET /batches/{correlationId}/callback` returns the last result bulk-processor POSTed to\n`X-CallbackURL`. Not on an ingress: run `postman/port-forward.sh` first.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Wait between polls (only when this request is being repeated by the runner)",
+                      "if (Number(pm.collectionVariables.get('pollCount') || 0) > 0) {",
+                      "    setTimeout(() => {}, Number(pm.variables.get('pollDelayMs')));",
+                      "}"
+                    ]
+                  }
+                },
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "function pollAgain() {",
+                      "    const n = Number(pm.collectionVariables.get('pollCount') || 0);",
+                      "    if (n >= Number(pm.variables.get('maxPolls'))) return false;",
+                      "    pm.collectionVariables.set('pollCount', n + 1);",
+                      "    const next = (pm.execution && pm.execution.setNextRequest) ? pm.execution.setNextRequest : postman.setNextRequest;",
+                      "    next(pm.info.requestId);  // by id: the batch scenarios share request names",
+                      "    return true;",
+                      "}",
+                      "",
+                      "if (pm.response.code === 404 && pollAgain()) {",
+                      "    console.log('no callback yet - polling again');",
+                      "} else {",
+                      "    pm.collectionVariables.unset('pollCount');",
+                      "    pm.test('bulk-processor pushed the batch result to the source BB', () => pm.response.to.have.status(200));",
+                      "    console.log(pm.response.text());",
+                      "}"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Identity account mapper (port-forward)",
+      "id": "19b5bcb5-166d-56e2-825a-59f97ce9c032",
+      "description": "paymenthub-ee-account-mapper: which bank account each beneficiary is paid into, per registering institution\n(the payer, e.g. a government programme's bank). GovStack batches look payees up here.\n\nIt has no authentication, so Gazelle doesn't put it on an ingress (GAZ-366): run `postman/port-forward.sh`,\nwhich forwards it to `{{accountMapperUrl}}`. The data loader (`generate-mifos-vnext-data.py`,\n`register-beneficiaries.py`) uses the same API through its own port-forward.\n\n`paymentModality` codes (GovStack): `00` bank account, `01` mobile money, `02` voucher.",
+      "item": [
+        {
+          "name": "List beneficiaries registered by an institution",
+          "id": "f2c13e8d-61d2-55e8-b7c5-c7c0275c15d7",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Registering-Institution-ID",
+                "value": "{{registeringInstitution}}"
+              }
+            ],
+            "url": "{{accountMapperUrl}}/beneficiaries?page=0&pageSize=20",
+            "description": "`GET /beneficiaries`: paged list of the beneficiaries `X-Registering-Institution-ID` registered. Stores the first\nas `mapperPayee`.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('the institution has registered beneficiaries', () => pm.expect(b.totalElements).to.be.above(0));",
+                  "pm.collectionVariables.set('mapperPayee', b.content[0].payeeIdentity);",
+                  "console.log(b.totalElements, 'beneficiaries; first:', JSON.stringify(b.content.slice(0, 5)));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fetch one beneficiary",
+          "id": "678cdfc2-70ef-5830-842f-c1b2f73f2d29",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Registering-Institution-ID",
+                "value": "{{registeringInstitution}}"
+              }
+            ],
+            "url": "{{accountMapperUrl}}/beneficiaries/{{mapperPayee}}",
+            "description": "`GET /beneficiaries/{payeeIdentity}`: where this payee is paid (bank, modality, financial address).",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "pm.test('has a bank and a financial address', () => {",
+                  "    pm.expect(b.bankingInstitutionCode).to.be.a('string');",
+                  "    pm.expect(b.financialAddress).to.be.a('string');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Account lookup, one payee (asynchronous)",
+          "id": "c67c28c9-2cef-5824-9249-20c0bba62bac",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Registering-Institution-ID",
+                "value": "{{registeringInstitution}}"
+              },
+              {
+                "key": "X-CallbackURL",
+                "value": "{{sourceBbInCluster}}/batches/lookup-{{lookupRequestId}}/callback"
+              }
+            ],
+            "url": "{{accountMapperUrl}}/beneficiary?payeeIdentity={{mapperPayee}}&paymentModality=00&requestId={{lookupRequestId}}",
+            "description": "`GET /beneficiary`: the GovStack account lookup. It answers 202 at once; the result goes to `X-CallbackURL` as a\n**PUT**. The source-BB stand-in stores POSTs only, so the answer can't be read back here: see it with\n`kubectl logs -n paymenthub deploy/paymenthub-ee-account-mapper` (it logs the callback's host and status).\n`requestId` must be 12 characters.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('lookupRequestId', pm.variables.replaceIn('{{$guid}}').replace(/-/g, '').slice(0, 12));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));",
+                  "pm.test('responseCode 00 (received)', () => pm.expect(pm.response.json().responseCode).to.eql('00'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Account lookup, several payees (asynchronous)",
+          "id": "fba1d13c-7b05-5fd4-a6ef-c74105df97d9",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Registering-Institution-ID",
+                "value": "{{registeringInstitution}}"
+              },
+              {
+                "key": "X-CallbackURL",
+                "value": "{{sourceBbInCluster}}/batches/lookup-{{lookupRequestId}}/callback"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{accountMapperUrl}}/accountLookup",
+            "description": "`POST /accountLookup`: the batch form bulk-processor uses for GovStack batches. Same asynchronous answer\n(PUT to `X-CallbackURL`).",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"requestID\": \"{{lookupRequestId}}\",\n    \"sourceBBID\": \"{{registeringInstitution}}\",\n    \"beneficiaries\": [\n        { \"payeeIdentity\": \"{{mapperPayee}}\" },\n        { \"payeeIdentity\": \"{{testBeneficiaryMsisdn}}\" }\n    ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('lookupRequestId', pm.variables.replaceIn('{{$guid}}').replace(/-/g, '').slice(0, 12));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 2xx: accepted', () => pm.expect(pm.response.code).to.be.within(200, 299));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register a test beneficiary (writes data)",
+          "id": "59c8db1d-eea1-5eb4-91cd-83ce664a39fa",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Registering-Institution-ID",
+                "value": "{{registeringInstitution}}"
+              },
+              {
+                "key": "X-CallbackURL",
+                "value": "{{sourceBbInCluster}}/batches/register/callback"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{accountMapperUrl}}/beneficiary",
+            "description": "`POST /beneficiary`: what the data loader sends. **Writes** a record for `{{testBeneficiaryMsisdn}}` (a number\nno sample CSV pays) under `{{registeringInstitution}}`. account-mapper then sends the result to `X-CallbackURL`\nas a PUT, which the stand-in refuses, so the HTTP status is **502** although the record is stored. Read the body:\n`numberFailedCases` / `failedCases` say what was registered.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"requestID\": \"{{lookupRequestId}}\",\n    \"sourceBBID\": \"{{registeringInstitution}}\",\n    \"beneficiaries\": [\n        {\n            \"payeeIdentity\": \"{{testBeneficiaryMsisdn}}\",\n            \"paymentModality\": \"00\",\n            \"financialAddress\": \"000000999\",\n            \"bankingInstitutionCode\": \"bluebank\"\n        }\n    ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('lookupRequestId', pm.variables.replaceIn('{{$guid}}').replace(/-/g, '').slice(0, 12));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const b = pm.response.json();",
+                  "const reasons = (b.failedCases || []).map(c => c.failureReason || '');",
+                  "pm.test('registered, or already registered by an earlier run', () => {",
+                  "    const ok = b.responseCode !== undefined || b.numberFailedCases === 0",
+                  "        || (reasons.length > 0 && reasons.every(r => /already registered/i.test(r)));",
+                  "    pm.expect(ok, JSON.stringify(b)).to.be.true;",
+                  "});",
+                  "console.log(JSON.stringify(b));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Fetch the test beneficiary",
+          "id": "1c6e51fa-f5ed-53d2-9979-0a5b3da392be",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Registering-Institution-ID",
+                "value": "{{registeringInstitution}}"
+              }
+            ],
+            "url": "{{accountMapperUrl}}/beneficiaries/{{testBeneficiaryMsisdn}}",
+            "description": "Reads back the record just registered.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('paid at bluebank', () => pm.expect(pm.response.json().bankingInstitutionCode).to.eql('bluebank'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Register the same beneficiary again: refused",
+          "id": "067585e2-1130-52b0-b8ad-373f8824a74a",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Registering-Institution-ID",
+                "value": "{{registeringInstitution}}"
+              },
+              {
+                "key": "X-CallbackURL",
+                "value": "{{sourceBbInCluster}}/batches/register/callback"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{accountMapperUrl}}/beneficiary",
+            "description": "Negative test: a second registration of the same payee by the same institution is reported in `failedCases`\nas already registered.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n    \"requestID\": \"{{lookupRequestId}}\",\n    \"sourceBBID\": \"{{registeringInstitution}}\",\n    \"beneficiaries\": [\n        { \"payeeIdentity\": \"{{testBeneficiaryMsisdn}}\", \"paymentModality\": \"00\", \"financialAddress\": \"000000999\", \"bankingInstitutionCode\": \"bluebank\" }\n    ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('lookupRequestId', pm.variables.replaceIn('{{$guid}}').replace(/-/g, '').slice(0, 12));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const b = pm.response.json();",
+                  "pm.test('reported as already registered', () => {",
+                  "    pm.expect((b.failedCases || []).map(c => c.failureReason).join(' ')).to.match(/already registered/i);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. MifosX interop API (what connector-ams-mifosx calls)",
+      "id": "fc7984df-8618-50d2-ae9c-d9b8521a909f",
+      "description": "Fineract's interoperation API: how a payment connector turns a party identifier (MSISDN, account number) into a\nsavings account, and reads it. connector-ams-mifosx uses these during the payee lookup and the transfer.\nRun folder 1 and the first requests of folder 2 first (they set the variables).",
+      "item": [
+        {
+          "name": "Party lookup by MSISDN",
+          "id": "03341c0e-6e93-502a-8a80-f52462dfc787",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "bluebank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/interoperation/parties/MSISDN/{{payeeMsisdn}}",
+            "description": "MSISDN \u2192 the account's external id (`accountId`). The data loader registers each customer's MSISDN.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const id = pm.response.json().accountId;",
+                  "pm.test('maps to an account', () => pm.expect(id).to.be.a('string'));",
+                  "pm.collectionVariables.set('interopAccountId', id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Party lookup by account number (ACCOUNT_ID)",
+          "id": "764a9f9a-f63f-53a8-a4fa-3b0133c60b70",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "bluebank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/interoperation/parties/ACCOUNT_ID/{{payeeAccountNo}}",
+            "description": "Account number \u2192 external id: what lets a payee be addressed by account number (make-payment.sh -A).",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('the same account as the MSISDN', () => pm.expect(pm.response.json().accountId).to.eql(pm.collectionVariables.get('interopAccountId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Interop account",
+          "id": "c5c3cc05-90a1-59ca-883b-e73f69534d92",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Fineract-Platform-TenantId",
+                "value": "bluebank"
+              }
+            ],
+            "url": "https://mifos.{{domain}}/fineract-provider/api/v1/interoperation/accounts/{{interopAccountId}}",
+            "description": "The account by external id: status, currency, balance.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "{{fineractUser}}",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{fineractPass}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const a = pm.response.json();",
+                  "pm.test('ACTIVE, USD', () => { pm.expect(a.status).to.eql('ACTIVE'); pm.expect(a.currency).to.eql('USD'); });",
+                  "console.log(a.productName, a.accountBalance, a.currency);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7. Mojaloop vNext switch (FSPIOP API)",
+      "id": "327f070d-6b79-5b58-8970-42786bdbbe8d",
+      "description": "The switch's FSPIOP API at `fspiop.{{domain}}`. FSPIOP is asynchronous: the switch answers 202 and sends the\nresult to the FSP's callback endpoint (here, connector-mojaloop), not to you. So these requests show that the\nswitch accepted the call; the outcome is in connector-mojaloop's logs.",
+      "item": [
+        {
+          "name": "Which bank holds this MSISDN? (oracle lookup)",
+          "id": "526b5b55-54fa-5c68-b692-91ac3c8e35a4",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "FSPIOP-Source",
+                "value": "greenbank"
+              },
+              {
+                "key": "Date",
+                "value": "{{fspiopDate}}"
+              },
+              {
+                "key": "Accept",
+                "value": "application/vnd.interoperability.participants+json;version=1.1"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/vnd.interoperability.participants+json;version=1.1"
+              }
+            ],
+            "url": "http://fspiop.{{domain}}/participants/MSISDN/{{payeeMsisdn}}",
+            "description": "`GET /participants/MSISDN/{number}` with `FSPIOP-Source` = the asking bank. The switch's account-lookup oracle\nshould know the bluebank payee (the data loader registers non-closed-loop customers).",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('fspiopDate', new Date().toUTCString());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202: accepted', () => pm.response.to.have.status(202));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "8. Explore the operations API",
+      "id": "10239b7a-68c9-58d8-b025-b0b766018190",
+      "description": "Lists behind the Ops UI. Change the tenant header to look at another bank.",
+      "item": [
+        {
+          "name": "Recent transfers",
+          "id": "9ca21779-b4b8-57fc-b2f1-14e5c230d993",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://ops-bk.{{domain}}/api/v1/transfers?page=0&size=20",
+            "description": "BFF `GET /api/v1/transfers`, paged.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{opsToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "console.log(b.totalElements, 'transfers');",
+                  "(b.content || []).forEach(t => console.log(`${t.startedAt} ${t.direction} ${t.payerPartyId} -> ${t.payeeDfspId} ${t.payeePartyId} ${t.amount} ${t.status}`));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Recent batches",
+          "id": "60fbaa58-439f-5cb2-910e-382837f3f809",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://ops-bk.{{domain}}/api/v1/batches?page=0&size=20",
+            "description": "BFF `GET /api/v1/batches`: batches with totals.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{opsToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const b = pm.response.json();",
+                  "console.log(b.totalBatches, 'batches,', b.totalTransactions, 'transactions');"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "9. Known gaps (fail today)",
+      "id": "af1f2a93-4809-59ac-847e-336f0c4e234c",
+      "description": "Endpoints that exist but fail on Gazelle as deployed on 2026-12-09. Their tests expect what *should* happen, so\nthey fail until the cause is fixed. Leave this folder out of full runs.",
+      "item": [
+        {
+          "name": "Channel: transaction state by correlation id",
+          "id": "4b515c63-4e0f-5082-ac51-2cd5e1c523e1",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              },
+              {
+                "key": "requestType",
+                "value": "transfers"
+              }
+            ],
+            "url": "https://channel.{{domain}}/channel/txnState/{{correlationId}}",
+            "description": "Fails with 500. Needs a `requestType` header (400 without it). With it, channel asks the operations API for the\ntransfer at `http://ops-bk.<domain>/oauth/token`: that host name doesn't resolve inside the cluster, and the BFF\nnow uses Keycloak, not `/oauth/token`. Use \"Follow the transfer (operations API)\" instead.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Channel: transfer by transactionId",
+          "id": "69fb6ba2-c609-5261-b07f-ab1a6daaa3b9",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              }
+            ],
+            "url": "https://channel.{{domain}}/channel/transfer/{{transactionId}}",
+            "description": "Fails with 500 for the same reason as txnState (channel's call to the operations API).",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "bulk-processor: batch as JSON (type raw)",
+          "id": "138131c0-385c-56ef-b550-a7b84814c6ad",
+          "protocolProfileBehavior": {
+            "strictSSL": false
+          },
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-CorrelationID",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Platform-TenantId",
+                "value": "greenbank"
+              },
+              {
+                "key": "type",
+                "value": "raw"
+              },
+              {
+                "key": "Purpose",
+                "value": "Batch payment"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "https://bulk-processor.{{domain}}/batchtransactions",
+            "description": "bulk-processor takes a JSON array (`type: raw`) as well as a CSV, but answers 400 \"Invalid file structure\":\nit writes the JSON to a CSV that its own file check then rejects. Use the CSV requests in folder 4.\n(No signature here: the request is refused before the signature check.)",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "[\n    {\n        \"requestId\": \"{{$guid}}\",\n        \"paymentMode\": \"MOJALOOP\",\n        \"debitParty\": [ { \"key\": \"MSISDN\", \"value\": \"{{payerMsisdn}}\" } ],\n        \"creditParty\": [ { \"key\": \"MSISDN\", \"value\": \"{{payeeMsisdn}}\" } ],\n        \"amount\": \"1\",\n        \"currency\": \"USD\",\n        \"descriptionText\": \"JSON batch probe\"\n    }\n]",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 202', () => pm.response.to.have.status(202));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Fetch or renew the operations API (BFF) token for any request to ops-bk.<domain>.",
+          "const host = pm.request.url.getHost() || '';",
+          "if (host.startsWith('ops-bk.')) {",
+          "    const expiresAt = Number(pm.collectionVariables.get('opsTokenExpiresAt') || 0);",
+          "    if (!pm.collectionVariables.get('opsToken') || Date.now() > expiresAt - 30000) {",
+          "        pm.sendRequest({",
+          "            url: `https://keycloak-ops.${pm.variables.get('domain')}/realms/paymenthub/protocol/openid-connect/token`,",
+          "            method: 'POST',",
+          "            header: { 'Content-Type': 'application/x-www-form-urlencoded' },",
+          "            body: { mode: 'urlencoded', urlencoded: [",
+          "                { key: 'client_id', value: 'opsapp' },",
+          "                { key: 'grant_type', value: 'password' },",
+          "                { key: 'username', value: pm.variables.get('opsUser') },",
+          "                { key: 'password', value: pm.variables.get('opsPass') },",
+          "            ] },",
+          "        }, (err, res) => {",
+          "            if (err || res.code !== 200) {",
+          "                console.error('Could not get an operations API token:', err || `${res.code} ${res.text()}`);",
+          "                return;",
+          "            }",
+          "            const b = res.json();",
+          "            pm.collectionVariables.set('opsToken', b.access_token);",
+          "            pm.collectionVariables.set('opsTokenExpiresAt', Date.now() + b.expires_in * 1000);",
+          "        });",
+          "    }",
+          "}"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "opsToken",
+      "value": ""
+    },
+    {
+      "key": "opsTokenExpiresAt",
+      "value": ""
+    },
+    {
+      "key": "pollCount",
+      "value": ""
+    },
+    {
+      "key": "correlationId",
+      "value": ""
+    },
+    {
+      "key": "transactionId",
+      "value": ""
+    },
+    {
+      "key": "workflowInstanceKey",
+      "value": ""
+    },
+    {
+      "key": "payerMsisdn",
+      "value": ""
+    },
+    {
+      "key": "payerClientId",
+      "value": ""
+    },
+    {
+      "key": "payeeMsisdn",
+      "value": ""
+    },
+    {
+      "key": "payeeClientId",
+      "value": ""
+    },
+    {
+      "key": "clPayerMsisdn",
+      "value": ""
+    },
+    {
+      "key": "clPayerClientId",
+      "value": ""
+    },
+    {
+      "key": "clPayeeMsisdn",
+      "value": ""
+    },
+    {
+      "key": "clPayeeClientId",
+      "value": ""
+    },
+    {
+      "key": "batchCorrelationId",
+      "value": ""
+    },
+    {
+      "key": "xSignature",
+      "value": ""
+    },
+    {
+      "key": "batchId",
+      "value": ""
+    },
+    {
+      "key": "mapperPayee",
+      "value": ""
+    },
+    {
+      "key": "lookupRequestId",
+      "value": ""
+    },
+    {
+      "key": "interopAccountId",
+      "value": ""
+    },
+    {
+      "key": "fspiopDate",
+      "value": ""
+    },
+    {
+      "key": "payerSavingsId",
+      "value": ""
+    },
+    {
+      "key": "payerAccountNo",
+      "value": ""
+    },
+    {
+      "key": "payerAccountExternalId",
+      "value": ""
+    },
+    {
+      "key": "payerBaselineTxId",
+      "value": ""
+    },
+    {
+      "key": "payerBalanceBefore",
+      "value": ""
+    },
+    {
+      "key": "payeeSavingsId",
+      "value": ""
+    },
+    {
+      "key": "payeeAccountNo",
+      "value": ""
+    },
+    {
+      "key": "payeeAccountExternalId",
+      "value": ""
+    },
+    {
+      "key": "payeeBaselineTxId",
+      "value": ""
+    },
+    {
+      "key": "payeeBalanceBefore",
+      "value": ""
+    },
+    {
+      "key": "clPayeeSavingsId",
+      "value": ""
+    },
+    {
+      "key": "clPayeeAccountNo",
+      "value": ""
+    },
+    {
+      "key": "clPayeeAccountExternalId",
+      "value": ""
+    },
+    {
+      "key": "clPayeeBaselineTxId",
+      "value": ""
+    },
+    {
+      "key": "clPayeeBalanceBefore",
+      "value": ""
+    }
+  ]
+}
