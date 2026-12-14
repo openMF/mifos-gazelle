@@ -421,6 +421,10 @@ validate_inputs() {
 
     local resolved_user="${k8s_user:-$(resolve_invoker_user)}"
     k8s_user_home=$(eval echo "~$resolved_user")
+    if [[ -z "$k8s_user_home" || ! -d "$k8s_user_home" ]]; then
+        log_error "Home directory for user '$resolved_user' does not exist ('$k8s_user_home')."
+        exit 1
+    fi
 
     if [[ ( "$environment" == "remote" || "$environment" == "mac" ) && -z "$kubeconfig_path" ]]; then
         kubeconfig_path="$k8s_user_home/.kube/config"
@@ -561,7 +565,7 @@ main() {
     if [ "$mode" == "deploy" ]; then
         echo -e "${YELLOW}WARN${RESET}   This deployment is recommended for demo, test and educational purposes only."
         echo
-        deploy_apps "$apps" "$redeploy"
+        deploy_apps "$apps" "$redeploy" || exit 1
     elif [ "$mode" == "cleanapps" ]; then
         log_with_verbose_check "$debug" "$INFO" "Cleaning up Mifos Gazelle applications only"
         delete_apps "$apps"

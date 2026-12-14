@@ -142,14 +142,19 @@ create_ingress_secret() {
     # SANs handle actual hostname matching — CN is informational only.
     local cn="${primary_domain:0:64}"
 
+    if ! openssl genrsa -out "$key_dir/$primary_domain.key" 2048 >/dev/null 2>&1; then
+        log_failed "openssl genrsa failed for $primary_domain"
+        return 1
+    fi
+    chmod 600 "$key_dir/$primary_domain.key"
+
     # Write OpenSSL config to a temp file (process substitution is non-seekable;
     # openssl reads the config multiple times and fails silently with <(...))
     local config_file
-    config_file=$(mktemp /tmp/openssl-san-XXXXXX.conf)
-
-    local _cleanup_done=false
-    cleanup_config() { [[ "$_cleanup_done" == false ]] && rm -f "$config_file"; _cleanup_done=true; trap - RETURN; }
-    trap cleanup_config RETURN
+    if ! config_file=$(mktemp /tmp/openssl-san-XXXXXX.conf); then
+        log_failed "create_ingress_secret: could not create temporary OpenSSL config"
+        return 1
+    fi
 
     cat > "$config_file" <<EOF
 [req]
@@ -169,12 +174,6 @@ extendedKeyUsage=serverAuth
 ${san_config}
 EOF
 
-    if ! openssl genrsa -out "$key_dir/$primary_domain.key" 2048 >/dev/null 2>&1; then
-        log_failed "openssl genrsa failed for $primary_domain"
-        return 1
-    fi
-    chmod 600 "$key_dir/$primary_domain.key"
-
     if ! openssl req -x509 -new -nodes \
         -key "$key_dir/$primary_domain.key" \
         -sha256 -days 365 \
@@ -182,9 +181,11 @@ EOF
         -subj "/CN=$cn" \
         -extensions v3_req \
         -config "$config_file" >/dev/null 2>&1; then
+        rm -f "$config_file"
         log_failed "openssl req failed for $primary_domain"
         return 1
     fi
+    rm -f "$config_file"
 
     if [[ ! -s "$key_dir/$primary_domain.key" || ! -s "$key_dir/$primary_domain.crt" ]]; then
         log_failed "Generated key or certificate is empty for $primary_domain"
@@ -200,7 +201,7 @@ EOF
     if kubectl -n "$namespace" create secret tls "$secret_name" \
         --cert="$key_dir/$primary_domain.crt" \
         --key="$key_dir/$primary_domain.key" \
-        --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1; then
+        --dry-run=client -o yaml 2>/dev/null | kubectl apply -f - >/dev/null 2>&1; then
         log_ok
     else
         log_failed "kubectl create secret tls '$secret_name'"
