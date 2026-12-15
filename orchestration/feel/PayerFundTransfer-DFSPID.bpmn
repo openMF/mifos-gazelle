@@ -430,11 +430,11 @@
       <bpmn:outgoing>Flow_ToFinalQueryWait</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:intermediateCatchEvent id="Event_WaitUntilFinalQuery" name="until expiry + grace">
-      <bpmn:documentation>The transfer's expiry plus a grace period, set by the switch connector from its configuration (transferFinalQueryAt). After expiry the switch can no longer commit the transfer, so the final query's answer is conclusive. Fires at once if the time has passed.</bpmn:documentation>
+      <bpmn:documentation>The transfer's expiry plus a grace period, set by the switch connector from its configuration (transferFinalQueryAt). At expiry a switch rolls back a transfer that wasn't committed and answers 3303, which the connector maps to REJECTED. 3208 "not found" stays PENDING even then (Mojaloop vNext Beta1 can still commit after expiry), so a transfer the switch never received ends UNKNOWN. Fires at once if the time has passed; 30 s from now if transferFinalQueryAt isn't set (a connector from before PHEE-476).</bpmn:documentation>
       <bpmn:incoming>Flow_ToFinalQueryWait</bpmn:incoming>
       <bpmn:outgoing>Flow_FinalQuery</bpmn:outgoing>
       <bpmn:timerEventDefinition id="TimerEventDefinition_WaitUntilFinalQuery">
-        <bpmn:timeDate xsi:type="bpmn:tFormalExpression">=date and time(transferFinalQueryAt)</bpmn:timeDate>
+        <bpmn:timeDate xsi:type="bpmn:tFormalExpression">=if transferFinalQueryAt != null then date and time(transferFinalQueryAt) else now() + duration("PT30S")</bpmn:timeDate>
       </bpmn:timerEventDefinition>
     </bpmn:intermediateCatchEvent>
     <bpmn:serviceTask id="Task_QueryTransferStatus" name="Query transfer status" implementation="##WebService">
