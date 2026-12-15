@@ -3,6 +3,13 @@
 # add-tenant-runtime.sh  —  add a Fineract/MifosX tenant to a RUNNING instance
 #                           without restarting the serving pods.
 #
+# *** NOT FOR PRODUCTION USE ***
+# A dev/test script for Mifos Gazelle clusters only. It writes directly to
+# Fineract's tenant store, runs Liquibase from a throw-away pod, and toggles
+# scheduled jobs through the API, with no rollback if a phase fails part-way.
+# `cleanup --yes` DROPS the tenant's database. Don't run it against a
+# production Fineract, or any cluster holding data you need to keep.
+#
 # Experiment: prove that a running Fineract pod serves a brand-new tenant on
 # its first request, provided the tenant's DB has been migrated out-of-band,
 # and that the existing tenants keep being served while that happens.
