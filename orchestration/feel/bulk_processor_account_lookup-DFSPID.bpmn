@@ -73,7 +73,7 @@
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=splittingEnabled = false</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:exclusiveGateway id="Gateway_1up9qwo">
-      <bpmn:incoming>Flow_0fadq7p</bpmn:incoming>
+      <bpmn:incoming>Flow_lookupNoRetry</bpmn:incoming>
       <bpmn:incoming>Flow_lookupCallFailed</bpmn:incoming>
       <bpmn:outgoing>Flow_153sx5h</bpmn:outgoing>
       <bpmn:outgoing>Flow_01p8efv</bpmn:outgoing>
@@ -518,6 +518,7 @@
         <zeebe:taskDefinition type="batchAccountLookup" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_0xq6gd6</bpmn:incoming>
+      <bpmn:incoming>Flow_lookupRetryWaited</bpmn:incoming>
       <bpmn:outgoing>Flow_lookupStarted</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:sequenceFlow id="Flow_lookupStarted" sourceRef="Activity_1shcjuv" targetRef="Gateway_lookupStarted" />
@@ -532,7 +533,25 @@
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=is defined(partyLookupFailed) and partyLookupFailed = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_0b2epzq" sourceRef="Activity_00fkilg" targetRef="Activity_1bu9y99" />
-    <bpmn:sequenceFlow id="Flow_0fadq7p" sourceRef="Activity_1bu9y99" targetRef="Gateway_1up9qwo" />
+    <bpmn:sequenceFlow id="Flow_0fadq7p" sourceRef="Activity_1bu9y99" targetRef="Gateway_lookupRetry" />
+    <bpmn:exclusiveGateway id="Gateway_lookupRetry" name="AMS unavailable, retry?" default="Flow_lookupNoRetry">
+      <bpmn:documentation>PHEE-505: account-mapper fails the batch lookup as ACCOUNT_VALIDATION_UNAVAILABLE when its account check can't reach the AMS. The callback worker then sets batchAccountLookupRetry and batchAccountLookupRetryDelay: true waits and runs the lookup again; after the last attempt it sets partyLookupFailed and errorCode BATCH_ACCOUNT_LOOKUP_FAILED instead. The condition is null-safe, so a bulk-processor that doesn't set the variable takes the default flow, as before.</bpmn:documentation>
+      <bpmn:incoming>Flow_0fadq7p</bpmn:incoming>
+      <bpmn:outgoing>Flow_lookupNoRetry</bpmn:outgoing>
+      <bpmn:outgoing>Flow_lookupRetry</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="Flow_lookupNoRetry" sourceRef="Gateway_lookupRetry" targetRef="Gateway_1up9qwo" />
+    <bpmn:sequenceFlow id="Flow_lookupRetry" name="yes" sourceRef="Gateway_lookupRetry" targetRef="Event_waitBeforeLookupRetry">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=is defined(batchAccountLookupRetry) and batchAccountLookupRetry = true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:intermediateCatchEvent id="Event_waitBeforeLookupRetry" name="wait">
+      <bpmn:incoming>Flow_lookupRetry</bpmn:incoming>
+      <bpmn:outgoing>Flow_lookupRetryWaited</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerEventDefinition_waitBeforeLookupRetry">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">=batchAccountLookupRetryDelay</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:sequenceFlow id="Flow_lookupRetryWaited" sourceRef="Event_waitBeforeLookupRetry" targetRef="Activity_1shcjuv" />
     <bpmn:parallelGateway id="Gateway_1mfoqdt">
       <bpmn:incoming>Flow_1m61ayg</bpmn:incoming>
       <bpmn:outgoing>Flow_0x5g1yx</bpmn:outgoing>
@@ -614,8 +633,37 @@
   <bpmndi:BPMNDiagram id="BPMNDiagram_1">
     <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="bulk_processor_account_lookup-DFSPID">
       <bpmndi:BPMNEdge id="Flow_0fadq7p_di" bpmnElement="Flow_0fadq7p">
-        <di:waypoint x="838" y="737" />
-        <di:waypoint x="873" y="737" />
+        <di:waypoint x="788" y="697" />
+        <di:waypoint x="788" y="672" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="Gateway_lookupRetry_di" bpmnElement="Gateway_lookupRetry" isMarkerVisible="true">
+        <dc:Bounds x="763" y="622" width="50" height="50" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="815" y="612" width="80" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_lookupNoRetry_di" bpmnElement="Flow_lookupNoRetry">
+        <di:waypoint x="813" y="647" />
+        <di:waypoint x="898" y="647" />
+        <di:waypoint x="898" y="712" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_lookupRetry_di" bpmnElement="Flow_lookupRetry">
+        <di:waypoint x="763" y="647" />
+        <di:waypoint x="706" y="647" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="726" y="650" width="18" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNShape id="Event_waitBeforeLookupRetry_di" bpmnElement="Event_waitBeforeLookupRetry">
+        <dc:Bounds x="670" y="629" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="677" y="668" width="22" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_lookupRetryWaited_di" bpmnElement="Flow_lookupRetryWaited">
+        <di:waypoint x="670" y="647" />
+        <di:waypoint x="518" y="647" />
+        <di:waypoint x="518" y="697" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_0b2epzq_di" bpmnElement="Flow_0b2epzq">
         <di:waypoint x="708" y="737" />
