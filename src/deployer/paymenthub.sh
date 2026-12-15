@@ -56,8 +56,12 @@ deploy_ph(){
     "sandbox-secret" \
     "ops.$GAZELLE_DOMAIN,ops-bk.$GAZELLE_DOMAIN,api.$GAZELLE_DOMAIN,*.$GAZELLE_DOMAIN,localhost,paymenthub-ee-connector-channel,paymenthub-ee-connector-channel.$PH_NAMESPACE.svc.cluster.local"
 
+  create_ams_fineract_secret || return 1
+
   # Step 3 — operator reconciles app component Deployments, Services, Ingresses
   deploy_ph_operator || { log_failed "PaymentHub operator deployment failed"; return 1; }
+
+  deploy_source_bb_stand_in || return 1
 
   # Step 4 — wait for all CRs to reach ready (operator has created K8s resources)
   wait_for_phee_crs_ready
@@ -138,6 +142,34 @@ cleanup_phee_cluster_rbac() {
     name=$(echo "$line" | awk '{print $2}')
     kubectl delete "$kind" "$name" --ignore-not-found > /dev/null 2>&1
   done <<< "$resources"
+}
+
+# Function: deploy_source_bb_stand_in
+# Description: Gazelle's source-BB stand-in (GAZ-381): receives batch status pushes
+#   (bulk-processor's X-CallbackURL callback) for the test scripts, in place of
+#   mock-payment-schema's receiver. A single Java file run on eclipse-temurin:21.
+deploy_source_bb_stand_in() {
+  local dir="$RUN_DIR/src/deployer/manifests/source-bb"
+  log_step "Deploying the source-BB stand-in"
+  kubectl create configmap gazelle-source-bb-code -n "$PH_NAMESPACE" --from-file="$dir/SourceBbStandIn.java" \
+    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+    && kubectl apply -n "$PH_NAMESPACE" -f "$dir/source-bb-stand-in.yaml" > /dev/null \
+    || { log_failed "deploying the source-BB stand-in"; return 1; }
+  log_ok
+}
+
+# Function: create_ams_fineract_secret
+# Description: The Fineract credentials connector-ams-mifosx uses for every tenant
+#   (GAZ-381: redbank posts to Fineract for on-us payments, so ams has to know all three
+#   tenants). Same defaults as mifosx.sh; FINERACT_USERNAME / FINERACT_PASSWORD override.
+create_ams_fineract_secret() {
+  log_step "Creating the connector-ams-mifosx Fineract secret"
+  kubectl create secret generic paymenthub-ee-connector-ams-mifosx-fineract -n "$PH_NAMESPACE" \
+    --from-literal=username="${FINERACT_USERNAME:-mifos}" \
+    --from-literal=password="${FINERACT_PASSWORD:-password}" \
+    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+    || { log_failed "kubectl apply secret paymenthub-ee-connector-ams-mifosx-fineract"; return 1; }
+  log_ok
 }
 
 #------------------------------------------------------------------------------

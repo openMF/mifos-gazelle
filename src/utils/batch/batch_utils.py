@@ -282,10 +282,24 @@ def detect_registering_institution(payee_identifiers, debug=False):
 # Data-loaded pre-flight check
 # ---------------------------------------------------------------------------
 
+def _load_programme_accounts():
+    """The programme's accounts per tenant, from data-loading/programme_accounts.py."""
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "data-loading" / "programme_accounts.py"
+    spec = importlib.util.spec_from_file_location("programme_accounts", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.PROGRAMME_ACCOUNTS
+
+
+_PROGRAMME_ACCOUNTS = _load_programme_accounts()
+
+
 def check_data_loaded(domain, config_path=None, debug=False):
     """
     Verify that generate-mifos-vnext-data.py has been run by checking that
-    Fineract has at least one client in each tenant (greenbank, redbank, bluebank).
+    Fineract has at least one client in each tenant (greenbank, redbank, bluebank),
+    and the programme's account at each bank that holds one (programme_accounts.py).
 
     Returns:
         (ok: bool, issues: list[str], retry_hint: str)
@@ -313,8 +327,11 @@ def check_data_loaded(domain, config_path=None, debug=False):
             )
             if resp.status_code == 200:
                 total = resp.json().get("totalFilteredRecords", 0)
+                programme = _PROGRAMME_ACCOUNTS.get(tenant)
                 if total == 0:
                     issues.append(f"tenant '{tenant}': Fineract has no clients")
+                elif programme and programme not in {c.get("mobileNo") for c in resp.json().get("pageItems", [])}:
+                    issues.append(f"tenant '{tenant}': no programme account {programme} (GAZ-381)")
                 elif debug:
                     print(f"✓ Data check: tenant '{tenant}' has {total} client(s)", file=sys.stderr)
             else:
