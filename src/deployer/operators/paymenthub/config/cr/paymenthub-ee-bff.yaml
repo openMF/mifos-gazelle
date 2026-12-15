@@ -126,6 +126,8 @@ spec:
       value: "INFO"
     - name: LOGGING_PATTERN_CONSOLE
       value: "%d{dd-MM-yyyy HH:mm:ss.SSS} %magenta([%thread]) %highlight(%-5level) %logger.%M - %msg%n"
+    # Batch result-file links are MinIO's own URLs (http://minio:9000/...), reachable inside the cluster.
+    # Gazelle has no public MinIO S3 host, so CLOUD_AWS_MINIO_PUBLIC_HOST is left unset on purpose.
     - name: CLOUD_AWS_S3BASEURL
       value: "http://minio:9000"
     - name: APPLICATION_BUCKETNAME

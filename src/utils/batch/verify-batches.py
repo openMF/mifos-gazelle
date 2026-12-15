@@ -4,11 +4,14 @@ verify-batches.py
 
 Submits and verifies bulk batch scenarios via the operations-app REST API.
 
-Default: all 4 non-Mastercard scenarios.
+Default: all 5 non-Mastercard scenarios.
   1. Mojaloop  / Non-GovStack  (tenant: greenbank)
   2. Closedloop / Non-GovStack  (tenant: redbank)
   3. Mojaloop  / GovStack       (tenant: greenbank --govstack)
   4. Closedloop / GovStack       (tenant: redbank   --govstack)
+  5. Programme / Closedloop at redbank (tenant: greenbank --govstack, programme SocialWelfare):
+     greenbank's programme pays redbank's customers; the rows are handed to redbank and paid
+     there on-us from the programme's account at redbank (PHEE-486, GAZ-381)
 
 Usage:
   ./verify-batches.py                    # uses config/config.ini (project default)
@@ -96,6 +99,19 @@ SCENARIOS = [
         "tenant":   "redbank",
         "govstack": True,
     },
+    {
+        # The same redbank payees, now paid by greenbank's programme: the payer columns are replaced
+        # by the programme's account (bulk-processor's budget-account.*), the CLOSEDLOOP rows are
+        # handed to redbank, checked there (payee accounts, the programme's funds) and paid on-us.
+        # Results are read from greenbank, where the programme batch was submitted.
+        "name":                    "Programme / Closedloop at redbank",
+        "csv":                     CLOSEDLOOP_CSV,
+        "tenant":                  "greenbank",
+        "govstack":                True,
+        "registering_institution": "greenbank",
+        "program":                 "SocialWelfare",
+        "stall_timeout":           180,   # two flows: the programme batch, then redbank's crediting batch
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -132,8 +148,8 @@ def submit_scenario(scenario, config_path):
             config_path=config_path,
             tenant=scenario["tenant"],
             govstack=scenario["govstack"],
-            registering_institution=None,
-            program=None,
+            registering_institution=scenario.get("registering_institution"),
+            program=scenario.get("program"),
             secret_key=DEFAULT_SECRET_KEY,
             debug=False,
             show_curl=False,
@@ -239,11 +255,12 @@ def fetch_batch_transfers(domain, batch_id, tenant, page_size=20):
 FAILED_BATCH_NOTE = "Failed Batch Request"   # the importer's note on a batch whose flow failed
 
 
-MOCK_CALLBACK_URL = "http://paymenthub-ee-connector-mock-payment-schema:8080/batches/{}/callback"
+# where submit-batch.py points each batch's status push: the source-BB stand-in (GAZ-381)
+CALLBACK_URL = _submit.SOURCE_BB_CALLBACK_BASE + "/batches/{}/callback"
 
 
 def _in_cluster_http(method, url):
-    """(status, body) of an HTTP call made from bulk-processor's pod (the mock has no ingress), or (None, error)."""
+    """(status, body) of an HTTP call made from bulk-processor's pod (the stand-in has no ingress), or (None, error)."""
     try:
         out = subprocess.run(
             ["kubectl", "-n", "paymenthub", "exec", "deploy/paymenthub-ee-bulk-processor", "-c",
@@ -258,16 +275,16 @@ def _in_cluster_http(method, url):
 
 
 def callback_receiver_present():
-    """Whether the mock receives batch callbacks (e2e-tests PHEE-545): a PUT to the path is 405 if it exists, 404 if not."""
-    status, _ = _in_cluster_http("PUT", MOCK_CALLBACK_URL.format("probe"))
+    """Whether the source-BB stand-in is up to receive batch callbacks: it answers a PUT to the path with 405."""
+    status, _ = _in_cluster_http("PUT", CALLBACK_URL.format("probe"))
     return status == 405
 
 
 def wait_for_callback(correlation_id, timeout=60, poll_interval=5):
-    """The batch's callback body as the mock received it, or None after the timeout (PHEE-545)."""
+    """The batch's callback body as the stand-in received it, or None after the timeout (PHEE-545)."""
     deadline = time.time() + timeout
     while True:
-        status, body = _in_cluster_http("GET", MOCK_CALLBACK_URL.format(correlation_id))
+        status, body = _in_cluster_http("GET", CALLBACK_URL.format(correlation_id))
         if status == 200:
             return body
         if time.time() >= deadline:
@@ -499,11 +516,14 @@ def main():
         description="Submit and verify bulk batch scenarios",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Scenarios (default: all 4):
+Scenarios (default: all 5):
   1. Mojaloop  / Non-GovStack  --tenant greenbank
   2. Closedloop / Non-GovStack  --tenant redbank
   3. Mojaloop  / GovStack       --tenant greenbank --govstack
   4. Closedloop / GovStack       --tenant redbank   --govstack
+  5. Programme / Closedloop at redbank
+                               --tenant greenbank --govstack --registering-institution greenbank
+                               --program SocialWelfare
 
 Prerequisites for GovStack scenarios:
   identity-account-mapper must be populated — run:
@@ -524,7 +544,7 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
     parser.add_argument("--no-transfers", action="store_true",
                         help="Skip per-transfer detail output")
     parser.add_argument("--no-callback-check", action="store_true",
-                        help="Don't check that each batch's callback reached the mock")
+                        help="Don't check that each batch's callback reached the source-BB stand-in")
     parser.add_argument("--interactive", "-I", action="store_true",
                         help="Interactive mode — choose scenarios and options via prompts")
     args = parser.parse_args()
@@ -689,10 +709,10 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
     with _print_lock:
         print("\r\033[2K", end="", flush=True)   # clear any leftover progress line
 
-    # Callbacks are checked only against a mock that can receive them (e2e-tests PHEE-545); the pinned one answers 404.
+    # Callbacks are checked only when the source-BB stand-in is deployed to receive them.
     check_callbacks = not args.no_callback_check and callback_receiver_present()
     if not args.no_callback_check and not check_callbacks:
-        print(warn("  The mock can't receive batch callbacks (needs mock-payment-schema with PHEE-545): not checking them"))
+        print(warn("  The source-BB stand-in isn't answering, so batch callbacks can't be received: not checking them"))
 
     # Print full details in original submission order.
     results = []
@@ -719,13 +739,13 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             transfers = fetch_batch_transfers(domain, batch_id, scenario["tenant"])
             print_transfers(transfers)
 
-        # the batch's callback (PHEE-545): checked only when the mock can receive it
+        # the batch's callback (PHEE-545): checked only when the stand-in can receive it
         callback = "skipped"
         if check_callbacks and sub.get("correlation_id"):
             body = wait_for_callback(sub["correlation_id"])
             if body is None:
                 callback = "missing"
-                print(fail("  Callback: none reached the mock within 60s"))
+                print(fail("  Callback: none reached the source-BB stand-in within 60s"))
             else:
                 callback = "received"
                 print(ok(f"  Callback: received ({body[:120]})"))

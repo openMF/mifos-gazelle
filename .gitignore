@@ -208,3 +208,6 @@ src/utils/batch/*.csv
 *.copilot
 # Local working notes, plans and PR/Jira drafts (see tmp/README.md) -- never committed
 /tmp/
+
+# Postman: batch CSVs with fresh request_ids, written by postman/fresh-batch-csvs.sh
+postman/data/

@@ -124,6 +124,11 @@ spec:
       value: "http://paymenthub-ee-bulk-processor:80/authorization/callback"
     - name: CONFIG_PARTYLOOKUP_ENABLE
       value: "true"
+    # Batch authorization (the payer bank's funds check) is off: it calls mock-payment-schema,
+    # which Gazelle is dropping. The real check is PHEE-493 (payer-bank authorization
+    # against the payer's Fineract balance in connector-ams-mifosx).
+    - name: CONFIG_AUTHORIZATION_ENABLED
+      value: "false"
     - name: CONFIG_APPROVAL_ENABLE
       value: "false"
     - name: CONFIG_ORDERING_ENABLE
@@ -188,3 +193,23 @@ spec:
     # /channel/transfer returns 500 there, i.e. reaches real handler logic, vs 404 on 8080).
     - name: CHANNEL_HOSTNAME
       value: "http://paymenthub-ee-connector-channel:8443"
+    # The government programme (GAZ-381, PHEE-486). A batch submitted to greenbank with
+    # X-Registering-Institution-ID greenbank and X-Program-ID SocialWelfare pays from the programme's
+    # account: at greenbank for the rows greenbank pays itself or through Mojaloop, and at redbank for
+    # the CLOSEDLOOP rows handed to redbank, which redbank pays on-us. Before the hand-off, bulk-processor
+    # checks each payee's account at redbank and the programme's balance there (closedloop.*, defaults).
+    # src/utils/data-loading/programme_accounts.py opens and funds these accounts; keep the numbers in step.
+    - name: BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_ID
+      value: "greenbank"
+    - name: BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_PROGRAMS_0_ID
+      value: "SocialWelfare"
+    - name: BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_PROGRAMS_0_NAME
+      value: "Social Welfare"
+    - name: BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_PROGRAMS_0_IDENTIFIERTYPE
+      value: "MSISDN"
+    - name: BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_PROGRAMS_0_IDENTIFIERVALUE
+      value: "0413509790"
+    - name: BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_PROGRAMS_0_BANKS_REDBANK_IDENTIFIERTYPE
+      value: "MSISDN"
+    - name: BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_PROGRAMS_0_BANKS_REDBANK_IDENTIFIERVALUE
+      value: "0423509790"
