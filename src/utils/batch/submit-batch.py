@@ -88,6 +88,11 @@ def print_workflow_info(tenant, govstack, csv_file_path):
 # Curl display helper
 # ---------------------------------------------------------------------------
 
+# Where bulk-processor sends the batch status push: Gazelle's source-BB stand-in (GAZ-381),
+# which replaces mock-payment-schema's receiver. In-cluster address.
+SOURCE_BB_CALLBACK_BASE = "http://gazelle-source-bb.paymenthub.svc.cluster.local:8080"
+
+
 def print_curl_commands(domain, csv_file_path, private_key, tenant, correlation_id,
                         signature, govstack, registering_institution, program):
     """Print equivalent curl commands to stderr as an educational aid."""
@@ -115,7 +120,7 @@ def print_curl_commands(domain, csv_file_path, private_key, tenant, correlation_
     print(f'  -H "Platform-TenantId: {tenant}" \\', file=sys.stderr)
     print(f'  -H "type: csv" \\', file=sys.stderr)
     print(f'  -H "filename: {Path(csv_file_path).name}" \\', file=sys.stderr)
-    print(f'  -H "X-CallbackURL: http://paymenthub-ee-connector-mock-payment-schema:8080/batches/{correlation_id}/callback" \\', file=sys.stderr)
+    print(f'  -H "X-CallbackURL: {SOURCE_BB_CALLBACK_BASE}/batches/{correlation_id}/callback" \\', file=sys.stderr)
     print(f'  -H "Purpose: Batch payment" \\', file=sys.stderr)
     if govstack and registering_institution:
         print(f'  -H "X-Registering-Institution-ID: {registering_institution}" \\', file=sys.stderr)
@@ -185,7 +190,7 @@ def submit_batch_request(domain, csv_file_path, signature, tenant='greenbank',
         "Platform-TenantId": tenant,
         "type": "csv",
         "filename": Path(csv_file_path).name,
-        "X-CallbackURL": f"http://paymenthub-ee-connector-mock-payment-schema:8080/batches/{correlation_id}/callback",
+        "X-CallbackURL": f"{SOURCE_BB_CALLBACK_BASE}/batches/{correlation_id}/callback",
         "Purpose": "Batch payment",
     }
     if govstack:
@@ -358,7 +363,7 @@ def run_submit(csv_file, config_path, tenant, govstack, registering_institution,
             registering_institution=registering_institution,
             program=program,
         )
-        # the batch's callback comes to .../batches/<correlation_id>/callback: callers that check it need the ID
+        # the batch's callback is filed under this ID at the source-BB stand-in: callers that check it need the ID
         if isinstance(response, dict):
             response.setdefault("_correlationId", correlation_id)
         return response
