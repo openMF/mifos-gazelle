@@ -116,6 +116,11 @@ spec:
       value: "60s"
     - name: MOJALOOP_EXPIRY_FINALQUERYGRACE
       value: "30s"
+    # PHEE-565: an inbound transfer goes to the payee workflow of its own quote: correlated by the
+    # quoteId in its ILP packet, which orchestration/feel/PayeeQuoteTransfer-DFSPID.bpmn subscribes
+    # with. Payment Hub's default is TRANSACTION_ID, for BPMNs that still subscribe with =transactionId.
+    - name: MOJALOOP_INBOUND_TRANSFER_CORRELATION
+      value: "QUOTE_ID"
     - name: parties_0_domain
       value: "paymenthub-ee-connector-mojaloop.paymenthub.svc.cluster.local"
     - name: parties_1_domain
