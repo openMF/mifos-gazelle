@@ -141,7 +141,7 @@
   </bpmn:process>
   <bpmn:message id="Message_1jb7o1y" name="transfer-message">
     <bpmn:extensionElements>
-      <zeebe:subscription correlationKey="=transactionId" />
+      <zeebe:subscription correlationKey="=quoteId" />
     </bpmn:extensionElements>
   </bpmn:message>
   <bpmn:category id="Category_1m28mnu">
