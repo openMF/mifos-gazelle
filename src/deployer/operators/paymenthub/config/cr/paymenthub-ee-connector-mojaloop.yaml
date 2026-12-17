@@ -105,12 +105,13 @@ spec:
       value: ""
     - name: SWITCH_ORACLE_HOST
       value: ""
-    # PHEE-476: a short transfer expiry for the demo. At expiry the switch rolls back a
-    # transfer that wasn't committed and tells the payer (3303), so a stuck transfer is
-    # released about a minute after it was sent. With no answer by expiry + grace the
-    # payer flow goes to its unknown-status path. Payment Hub's own default, when unset,
-    # is the quote's expiry plus one hour; a production deployment sets these from its
-    # scheme rules.
+    # PHEE-476/PHEE-477: a short transfer expiry for the demo. The payer flow queries the
+    # switch when the answer is late, and once more at expiry + grace. At expiry the switch
+    # rolls back a transfer that wasn't committed and tells the payer (3303), so a stuck
+    # transfer is released about a minute and a half after it was sent; with no conclusive
+    # answer by then the transfer goes to UNKNOWN for an operator. Payment Hub's own default,
+    # when unset, is the quote's expiry plus one hour; a production deployment sets these from
+    # its scheme rules.
     - name: MOJALOOP_EXPIRY_TRANSFER
       value: "60s"
     - name: MOJALOOP_EXPIRY_FINALQUERYGRACE
