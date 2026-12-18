@@ -63,7 +63,7 @@ check_prerequisites() {
     fi
 }
 
-create_namespace() {
+create_mastercard_namespace() {
     log_with_verbose_check "$debug" "$INFO" "Creating namespace: $MASTERCARD_NAMESPACE"
 
     kubectl create namespace "$MASTERCARD_NAMESPACE" --dry-run=client -o yaml \
@@ -392,7 +392,7 @@ deploy_mastercard() {
     log_with_verbose_check "$debug" "$DEBUG" "Namespace: $MASTERCARD_NAMESPACE"
 
     log_step "Creating namespace $MASTERCARD_NAMESPACE"
-    create_namespace
+    create_mastercard_namespace
     log_ok
 
     log_step "Creating secrets"
