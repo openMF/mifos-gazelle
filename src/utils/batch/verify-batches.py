@@ -21,7 +21,9 @@ Usage:
 
 Exit status:
   0  every scenario passed
-  1  a scenario failed, timed out or wasn't submitted
+  1  a scenario failed, timed out, wasn't submitted, or left transfers UNKNOWN
+     (Payment Hub doesn't know whether the switch committed them, the payer's
+     hold is kept, and an operator has to decide)
   2  setup problem (config or CSV file missing, MifosX data not loaded)
 """
 
@@ -298,6 +300,26 @@ def batch_flow_failed(summary):
     return str(notes).startswith(FAILED_BATCH_NOTE)
 
 
+def batch_verdict(summary, callback=None):
+    """
+    "PASS", "FAIL" or "UNKNOWN" for a finished batch summary (PHEE-477).
+    UNKNOWN: no transfer failed, but some have an unknown outcome and need an operator.
+    A batch with both failed and UNKNOWN transfers is FAIL; both counts are printed.
+    A batch whose callback didn't reach the stand-in (PHEE-545) is FAIL.
+    """
+    s       = summary or {}
+    total   = s.get("total",      0)
+    succ    = s.get("successful", 0)
+    failed  = s.get("failed",     0)
+    ongoing = s.get("ongoing",    0)
+    unknown = s.get("unknown",    0) or 0
+    if batch_flow_failed(s) or failed > 0 or total == 0 or ongoing != 0 or callback == "missing":
+        return "FAIL"
+    if unknown > 0:
+        return "UNKNOWN"
+    return "PASS" if succ == total else "FAIL"
+
+
 def wait_for_batch(domain, batch_id, tenant, timeout=600, poll_interval=5, stall_timeout=120,
                    on_progress=None, namespaces=("paymenthub",), pod_baseline=None):
     """
@@ -386,6 +408,7 @@ def print_batch_result(summary, elapsed):
     successful = summary.get("successful", 0)
     failed     = summary.get("failed",     0)
     ongoing    = summary.get("ongoing",    0)
+    unknown    = summary.get("unknown",    0) or 0
     status     = summary.get("status",     "?")
     pct_ok     = summary.get("successPercentage", "?")
     payer_fsp  = summary.get("payerFsp", "?")
@@ -396,6 +419,7 @@ def print_batch_result(summary, elapsed):
     print(f"  Successful       : {successful}  ({pct_ok}%)")
     print(f"  Failed           : {failed}")
     print(f"  Ongoing          : {ongoing}")
+    print(f"  Unknown          : {unknown}")
     print(f"  Payer FSP        : {payer_fsp}")
     if reg_inst and reg_inst != "null":
         print(f"  Registering Inst : {reg_inst}")
@@ -404,10 +428,17 @@ def print_batch_result(summary, elapsed):
     all_done = (ongoing == 0)
     if batch_flow_failed(summary):
         print(fail(f"  Batch flow FAILED: {summary.get('notes')}"))
-    elif all_done and successful == total and failed == 0 and total > 0:
-        print(ok(f"  ALL {total} transactions PASSED"))
-    elif all_done and failed > 0:
+    # "the switch said no" (failed, hold released) and "needs an operator" (unknown,
+    # hold kept) are reported apart, and both can apply to one batch
+    if all_done and failed > 0:
         print(fail(f"  {failed}/{total} transactions FAILED"))
+    if all_done and unknown > 0:
+        print(warn(f"  {unknown}/{total} transactions UNKNOWN — operator decision needed"))
+    problems = failed > 0 or unknown > 0 or batch_flow_failed(summary)
+    if all_done and not problems and successful == total and total > 0:
+        print(ok(f"  ALL {total} transactions PASSED"))
+    elif problems and all_done:
+        pass   # reported above
     elif all_done and total == 0:
         print(warn("  Batch total=0 — transfers may not have started yet (try --timeout 240)"))
         print(warn("  For GovStack: run generate-mifos-vnext-data.py --regenerate if identity mapper is empty"))
@@ -435,6 +466,8 @@ def print_transfers(transfers):
             print(f"{GREEN}{line}{RESET}")
         elif status == "FAILED":
             print(f"{RED}{line}{RESET}")
+        elif status in ("UNKNOWN", "EXCEPTION"):
+            print(f"{YELLOW}{line}{RESET}")
         else:
             print(line)
 
@@ -699,7 +732,8 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             total    = s.get("total",      0)
             succ     = s.get("successful", 0)
             status   = s.get("status",     "?")
-            marker   = f"{GREEN}✓{RESET}" if succ == total and total > 0 and not batch_flow_failed(s) else f"{RED}✗{RESET}"
+            verdict  = batch_verdict(s)
+            marker   = {"PASS": f"{GREEN}✓{RESET}", "UNKNOWN": f"{YELLOW}?{RESET}"}.get(verdict, f"{RED}✗{RESET}")
             _progress.pop(batch_id, None)
             _print_result(f"  {marker} {name:<38} {succ}/{total} ok  ({elapsed:.0f}s)  [{status}]")
             result_map[batch_id] = {"summary": summary, "elapsed": elapsed}
@@ -739,6 +773,23 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             transfers = fetch_batch_transfers(domain, batch_id, scenario["tenant"])
             print_transfers(transfers)
 
+        s_ = summary or {}
+        counted = sum((s_.get(k) or 0) for k in ("successful", "failed", "ongoing", "unknown"))
+        if summary and ((s_.get("unknown") or 0) > 0 or counted < (s_.get("total") or 0)):
+            # always list these: they need an operator decision (PHEE-477). Filtered here: the bff's
+            # ?status= filter only matches transfers stored under the parent batch id, and sub-batch
+            # transfers are stored under their sub-batch id
+            waiting = fetch_batch_transfers(domain, batch_id, scenario["tenant"], page_size=500)
+            unknown_t = [t for t in waiting if t.get("status") == "UNKNOWN"]
+            exception_t = [t for t in waiting if t.get("status") == "EXCEPTION"]
+            if unknown_t:
+                print(warn("\n  Transfers with an UNKNOWN outcome (payer's hold kept):"))
+                print_transfers(unknown_t)
+            if exception_t:
+                # not in the summary's counts: booking or releasing the payer's funds failed
+                print(warn(f"\n  {len(exception_t)} transaction(s) EXCEPTION — booking or releasing the funds failed, operator decision needed:"))
+                print_transfers(exception_t)
+
         # the batch's callback (PHEE-545): checked only when the stand-in can receive it
         callback = "skipped"
         if check_callbacks and sub.get("correlation_id"):
@@ -760,8 +811,8 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
         })
 
     print(bold("\nSUMMARY"))
-    print(f"  {'Scenario':<35} {'Total':>5} {'OK':>5} {'Fail':>5}  Result")
-    print(f"  {'─'*33:<35} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5}  {'─'*6}")
+    print(f"  {'Scenario':<35} {'Total':>5} {'OK':>5} {'Fail':>5} {'Unk':>5}  Result")
+    print(f"  {'─'*33:<35} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5}  {'─'*6}")
 
     all_passed = True
     for r in results:
@@ -770,22 +821,18 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
         if not r["submitted"] or s is None:
             verdict    = fail("NO DATA")
             all_passed = False
-            total_s = ok_s = fail_s = "—"
+            total_s = ok_s = fail_s = unk_s = "—"
         else:
             total_s = str(s.get("total",      0))
             ok_s    = str(s.get("successful", 0))
             fail_s  = str(s.get("failed",     0))
-            total   = s.get("total",      0)
-            succ    = s.get("successful", 0)
-            failed  = s.get("failed",     0)
-            ongoing = s.get("ongoing",    0)
-            passed  = (succ == total and failed == 0 and total > 0 and ongoing == 0
-                       and not batch_flow_failed(s) and r.get("callback") != "missing")
-            verdict = ok("PASS") if passed else fail("FAIL")
-            if not passed:
+            unk_s   = str(s.get("unknown",    0) or 0)
+            v       = batch_verdict(s, r.get("callback"))
+            verdict = {"PASS": ok("PASS"), "UNKNOWN": warn("UNKNOWN — operator decision needed")}.get(v, fail("FAIL"))
+            if v != "PASS":
                 all_passed = False
 
-        print(f"  {r['name']:<35} {total_s:>5} {ok_s:>5} {fail_s:>5}  {verdict}")
+        print(f"  {r['name']:<35} {total_s:>5} {ok_s:>5} {fail_s:>5} {unk_s:>5}  {verdict}")
 
     # Pods that restarted during the run don't fail it on their own (the batches are the
     # verdict), but they explain stuck or slow batches, so name them.
