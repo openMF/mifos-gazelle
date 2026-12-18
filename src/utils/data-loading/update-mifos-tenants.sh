@@ -170,10 +170,17 @@ dump_database() {
   log "Dumping final state..."
   local dump_script="$SCRIPT_DIR/dump-restore-fineract-db.sh"
   if [[ -x "$dump_script" ]]; then
-    bash "$dump_script" -d > /dev/null
+    if ! bash "$dump_script" -d > /dev/null; then
+      error "Database dump failed."
+    fi
   else
-    kubectl exec -n "$POSTGRES_NAMESPACE" "$POSTGRES_POD" -- \
-      env PGPASSWORD="$POSTGRES_PASSWORD" pg_dumpall -U "$POSTGRES_SUPERUSER" -h 127.0.0.1 > "$FINAL_DUMP"
+    local tmp_dump="${FINAL_DUMP}.tmp"
+    if ! kubectl exec -n "$POSTGRES_NAMESPACE" "$POSTGRES_POD" -- \
+      env PGPASSWORD="$POSTGRES_PASSWORD" pg_dumpall -U "$POSTGRES_SUPERUSER" -h 127.0.0.1 > "$tmp_dump"; then
+      rm -f "$tmp_dump"
+      error "Database dump failed."
+    fi
+    mv "$tmp_dump" "$FINAL_DUMP"
   fi
   local latest
   latest=$(ls -t "$CONFIG_DIR"/fineract-db-dump-*.sql 2>/dev/null | head -n1 || true)
