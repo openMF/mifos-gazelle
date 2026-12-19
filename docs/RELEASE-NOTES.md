@@ -111,7 +111,10 @@ Gazelle 2.1.0 deploys Payment Hub EE 2.0.0: the `openMF/paymenthub-ee-*` reposit
 **Vouchers work end to end** (PHEE-578, GAZ-400 **[pending]**):
 - a voucher batch is authorized by the payer's bank before vouchers are made; a declined batch is reported to the source in JSON, with the bank's reason;
 - redemption with payment finds the payee through the account mapper and pays them from the payer's bank, and the source is told the outcome, success or failure;
-- a voucher whose payment fails can be used again; one whose payment's outcome is still unknown stays used until an operator checks it, so it can't be paid twice.
+- a voucher whose payment fails can be used again; one whose payment's outcome is still unknown stays used until an operator checks it, so it can't be paid twice. The source then gets a callback with the new status `02` (outcome unknown) rather than a failure;
+- a voucher can't be paid twice: two redemptions at once claim it in one database statement, and only one starts a payment. connector-channel starts a voucher's transfer once per workflow, under a correlation ID made from the workflow instance, so retrying an incident doesn't pay again;
+- a refusal tells the source the voucher's serial number and why (already used, not active, expired), and a redemption whose secret isn't found still gets a callback;
+- a payment the payer's bank refuses before any transfer starts takes the failure path straight away: the voucher is re-opened and the source told.
 
 **Money is exact** (PHEE-501):
 - decimal amounts (10.50) are accepted, stored, summed and shown exactly;
@@ -202,7 +205,8 @@ All images are on Docker Hub under `openmf/`. When the repositories are tagged `
   - Who gets paid: a redemption pays the beneficiary named when the voucher was created, not a merchant named at redemption.
   - Which account pays: every redemption pays from one configured payer account.
   - Which payees can be paid: vouchers looks a payee up by one modality, `defaultPaymentModality` (01, mobile money, by default). A payee registered by bank account at another bank than the payer's isn't paid: account numbers repeat across banks, and Payment Hub can't route one to another bank yet (#207).
-  - Settings a deployment needs: `voucher.hostname` (vouchers' own address), `account-lookup.callback-url` when that address doesn't reach vouchers' Camel port (5050), and `operations.username` / `operations.password` for the payment status check when the BFF requires a login. vouchers' default polling (3 checks, 2 seconds apart) ends before a payment through the switch completes: Gazelle uses 18 checks, 10 seconds apart (`maxRetry`, `thresholdDelay`).
+  - Settings a deployment needs: `voucher.hostname` (vouchers' own address), `account-lookup.callback-url` when that address doesn't reach vouchers' Camel port (5050), and `operations.username` / `operations.password` for the payment status check when the BFF requires a login. vouchers checks a payment's status 18 times, 10 seconds apart, by default (`maxRetry`, `thresholdDelay`); the old default, 3 checks 2 seconds apart, ended before a payment through the switch completed.
+  - After a payment whose outcome is unknown, the voucher's workflow stops at an incident. Retrying it is safe, but it starts nothing until connector-channel's claim on the transfer expires (`redis.idempotency.pendingTimeout`, 24 hours by default). An operator who confirms that no transfer started can delete the claim's Redis key, which the incident message names, and retry. With `redis.idempotency.enabled=false` nothing stops a repeat, and connector-channel logs a warning for each voucher payment.
   - GovStack's voucher API is planned for Payment Hub EE 2.1.0.
 - **`POST /batchtransactions` with `type: RAW`** (a JSON body instead of a CSV) answers `queued` with new IDs and starts nothing; only CSV batches are processed.
 - **A batch declined at authorization** reports totals of 0, except for the rows the row check refused. The batch's own status says it was declined.
