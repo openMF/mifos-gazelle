@@ -477,7 +477,7 @@
               }
             ],
             "url": "https://channel.{{domain}}/channel/transfer",
-            "description": "`POST /channel/transfer`: what make-payment.sh sends.\n- `Platform-TenantId`: the payer's bank, whose workflow runs (`minimal_mock_fund_transfer_account_lookup-greenbank`).\n- `X-PayeeDFSP-ID`: the payee's bank. bluebank is another bank, so the payment goes through the Mojaloop switch.\n- `X-CorrelationID`: your id for this request (a fresh UUID per send).\n\nAnswers `{\"transactionId\": ...}` once the workflow has started.",
+            "description": "`POST /channel/transfer`: what make-payment.sh sends.\n- `Platform-TenantId`: the payer's bank, whose workflow runs (`PayerFundTransfer-greenbank`).\n- `X-PayeeDFSP-ID`: the payee's bank. bluebank is another bank, so the payment goes through the Mojaloop switch.\n- `X-CorrelationID`: your id for this request (a fresh UUID per send).\n\nAnswers `{\"transactionId\": ...}` once the workflow has started.",
             "auth": {
               "type": "noauth"
             },

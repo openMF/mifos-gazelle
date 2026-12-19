@@ -97,10 +97,11 @@ spec:
       value: "bb,tenants"
     # Which payer flow each tenant runs (GAZ-381). It replaces the tenants profile's list
     # whole (a list binds from one source). greenbank and redbank use PayerFundTransfer,
-    # which pays a payee at the payer's own bank on-us first. No tenant pays through the
-    # mock scheme any more; the transaction-request flows still use it.
+    # which pays a payee at the payer's own bank on-us first. No flow runs on
+    # mock-payment-schema, which Gazelle no longer deploys (GAZ-392). Request-to-pay
+    # (/channel/collection, /channel/transactionRequest) has no flow on Gazelle.
     - name: SPRING_APPLICATION_JSON
-      value: '{"bpmns":{"tenants":[{"id":"greenbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}","outbound-transfer-request":"minimal_mock_transfer_request-{dfspid}"}},{"id":"bluebank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}"}},{"id":"redbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}","outbound-transfer-request":"minimal_mock_transfer_request-{dfspid}"}}]}}'
+      value: '{"bpmns":{"tenants":[{"id":"greenbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}"}},{"id":"bluebank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}"}},{"id":"redbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}"}}]}}'
     - name: ZEEBE_BROKER_CONTACTPOINT
       value: "paymenthub-infra-zeebe-gateway:26500"
     - name: DFSPIDS

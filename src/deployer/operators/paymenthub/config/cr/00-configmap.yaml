@@ -10,7 +10,7 @@
 #   paymenthub-ee-importer-rdbms, paymenthub-ee-connector-channel, paymenthub-ee-bff,
 #   paymenthub-ee-connector-mojaloop, paymenthub-ee-notifications, paymenthub-ee-zeebe-ops,
 #   paymenthub-ee-connector-bulk, paymenthub-ee-bulk-processor,
-#   paymenthub-ee-connector-mock-payment-schema, paymenthub-ee-account-mapper,
+#   paymenthub-ee-account-mapper,
 #   paymenthub-ee-connector-ams-mifosx, paymenthub-ee-p2g, paymenthub-ee-vouchers
 #
 # Disabled (operator can enable via CR toggle when needed):
@@ -91,20 +91,18 @@ data:
     # Greenbank - Payer using Mojaloop switch
     bpmns.tenants[0].id=greenbank
     bpmns.tenants[0].flows.payment-transfer=PayerFundTransfer-{dfspid}
-    bpmns.tenants[0].flows.outbound-transfer-request=minimal_mock_transfer_request-{dfspid}
     bpmns.tenants[0].flows.batch-transactions=bulk_processor-{dfspid}
     bpmns.tenants[0].flows.batch-transactions-govstack=bulk_processor_account_lookup-{dfspid}
 
-    # Redbank - Payer using closedloop (direct Fineract)
+    # Redbank - Payer, and the closed-loop bank: pays its own customers on-us
     bpmns.tenants[1].id=redbank
-    bpmns.tenants[1].flows.payment-transfer=minimal_mock_fund_transfer-{dfspid}
-    bpmns.tenants[1].flows.outbound-transfer-request=minimal_mock_transfer_request-{dfspid}
+    bpmns.tenants[1].flows.payment-transfer=PayerFundTransfer-{dfspid}
     bpmns.tenants[1].flows.batch-transactions=bulk_processor-{dfspid}
     bpmns.tenants[1].flows.batch-transactions-govstack=bulk_processor_account_lookup-{dfspid}
 
     # Bluebank - Payee FSP (receives funds)
     bpmns.tenants[2].id=bluebank
-    bpmns.tenants[2].flows.payment-transfer=minimal_mock_fund_transfer-{dfspid}
+    bpmns.tenants[2].flows.payment-transfer=PayerFundTransfer-{dfspid}
     bpmns.tenants[2].flows.batch-transactions=bulk_processor-{dfspid}
 
   application-tenantsConnection.properties: |
