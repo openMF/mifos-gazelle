@@ -103,7 +103,7 @@ The split: the e2e suite checks the GovStack APIs scenario by scenario; Gazelle'
 
 The suite was written against mock-payment-schema, which authorizes every batch and pays every payee. On Gazelle the payer's bank authorizes batches against a real balance, so the script tells the suite to send its batch files with greenbank's payer and fresh request IDs, and vouchers worth 10 USD (`BATCH_PAYER_IDENTIFIER`, `BATCH_FRESH_REQUEST_IDS`, `VOUCHER_CURRENCY`, `VOUCHER_AMOUNT`; suites from before these settings ignore them).
 
-**What to expect** (2026-12-19, e2e-tests `local/trunk`): 79 of the 110 `@gov and not @ext` scenarios pass. The other 31 fail for known reasons:
+**What to expect** (2026-12-19, e2e-tests `local/trunk`): 80 of the 110 `@gov and not @ext` scenarios pass. The other 30 fail for known reasons:
 
 | Scenarios | Why they fail on Gazelle |
 |---|---|
@@ -114,7 +114,7 @@ The suite was written against mock-payment-schema, which authorizes every batch 
 | APT-001 | Checks mock-payment-schema's health; Gazelle doesn't deploy the mock |
 | PPV-02 (2), PPV-04 | The suite registers payees with no account and expects them back from the lookup; Gazelle checks each payee's account, so they're left out |
 | BD-003, BD-007, BD-011, BD-013, BD-015, BD-019, MFT-002 | They expect every payment to complete within 25 seconds; the demo payees don't exist on Gazelle, so the payments fail (or are still running) |
-| BD-012, BD-017 | Not sorted yet (a test-side error with a REST batch; de-duplication notes) |
+| BD-012 | bulk-processor doesn't process a `RAW` (JSON) batch yet: it answers `queued` and starts nothing. Only CSV batches run |
 
 ---
 
