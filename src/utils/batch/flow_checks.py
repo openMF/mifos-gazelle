@@ -6,6 +6,8 @@ their output. A check passes when its script exits 0.
 
 import os
 import re
+import signal
+import subprocess
 import sys
 from dataclasses import dataclass, field
 
@@ -17,7 +19,7 @@ PYTHON = _VENV if os.path.exists(_VENV) else os.path.abspath(sys.executable)
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # The lines the scripts print for each check they make: "  ✓ name", "  ✗ name (got ...)", "  ? name"
-CHECK_LINE = re.compile(r"^\s*([✓✗?✅❌])\s+(.*)$")
+CHECK_LINE = re.compile(r"^\s+([✓✗?])\s+(.*)$")
 # verify-endpoints.sh's lines: "  [PASS] label   HTTP 200"
 BRACKET_LINE = re.compile(r"^\s*\[(PASS|FAIL|WARN)\]\s+(.*?)\s*$")
 
@@ -50,7 +52,8 @@ def _sh(script, *args):
 
 CHECKS = [
     Check("endpoints", "Endpoints answer",
-          "Every Gazelle ingress, and the services with no ingress, answer (a 5xx or no answer fails).",
+          "Gazelle's main endpoints answer (a critical one that gives a 5xx or no answer fails); the consoles refuse a "
+          "request without their login; the internal services are up and have no ingress.",
           _sh("test-scripts/verify-endpoints.sh"), 1, group="cluster"),
     Check("payment-interop", "Single payment through the switch",
           "greenbank pays a bluebank customer through Mojaloop vNext: the payer's Fineract account is debited and "
@@ -152,5 +155,30 @@ def check_items(lines):
         m = CHECK_LINE.match(plain(line))
         if m:
             mark = m.group(1)
-            items.append(({"✓": True, "✅": True, "✗": False, "❌": False}.get(mark), m.group(2).strip()))
+            items.append(({"✓": True, "✗": False}.get(mark), m.group(2).strip()))
     return items
+
+
+def spawn(argv):
+    """Start a check's script. Its output is unbuffered (a Python script's stdout to a pipe would otherwise arrive
+    in 8 KB blocks), and it runs in its own process group, so stop() also ends what it started (curl, kubectl, a
+    verify script under verify-payment-flows.py)."""
+    return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            cwd=(os.path.dirname(argv[1]) or None) if len(argv) > 1 else None, start_new_session=True,
+                            env={**os.environ, "TERM": "dumb", "PYTHONUNBUFFERED": "1"})
+
+
+def lines_of(proc):
+    """The script's output, line by line, as text: bytes that aren't UTF-8 are replaced, not fatal, and a line
+    redrawn with carriage returns (a progress counter) is reported as it ended."""
+    for raw in proc.stdout:
+        text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+        yield text.rsplit("\r", 1)[-1]
+
+
+def stop(proc):
+    """End a script and everything it started."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass

@@ -21,12 +21,13 @@ nothing else can pass with Gazelle down; --keep-going runs them anyway).
 import argparse
 import datetime
 import os
+import signal
 import subprocess
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from flow_checks import CHECKS, BY_KEY, argv_for, check_items, plain  # noqa: E402
+from flow_checks import CHECKS, BY_KEY, argv_for, check_items, lines_of, plain, spawn, stop  # noqa: E402
 
 GREEN, RED, YELLOW, BOLD, RESET = "\033[32m", "\033[31m", "\033[33m", "\033[1m", "\033[0m"
 
@@ -42,19 +43,30 @@ def parse_args():
     return p.parse_args()
 
 
+CURRENT = None     # the check running now: a stop (Ctrl-C, SIGTERM) ends it too, not only this script
+
+
+def on_stop(signum, _frame):
+    if CURRENT:
+        stop(CURRENT)
+    print(f"\nStopped (signal {signum}).", flush=True)
+    sys.exit(130)
+
+
 def run(check, log_path):
     """Run one check, echo and log its output; (exit code, seconds, output lines)."""
     argv = argv_for(check)
     lines, start = [], time.monotonic()
+    global CURRENT
     with open(log_path, "w") as log:
         log.write("$ " + " ".join(argv) + "\n\n")
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                text=True, bufsize=1, cwd=os.path.dirname(argv[1]) if len(argv) > 1 else None)
-        for line in proc.stdout:
-            sys.stdout.write("    " + line)
+        proc = CURRENT = spawn(argv)
+        for line in lines_of(proc):
+            print("    " + line, flush=True)
             log.write(plain(line) + "\n")
             lines.append(line)
         code = proc.wait()
+        CURRENT = None
     return code, time.monotonic() - start, lines
 
 
@@ -95,6 +107,8 @@ def cluster_line():
 
 
 def main():
+    signal.signal(signal.SIGTERM, on_stop)
+    signal.signal(signal.SIGINT, on_stop)
     args = parse_args()
     if args.list:
         for c in CHECKS:

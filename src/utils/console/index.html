@@ -104,7 +104,7 @@
   <div class="note">
     Each button runs one of Gazelle's own scripts against this cluster, exactly as from a terminal; the command is
     shown above its output. One runs at a time. A check passes when its script exits 0; the ticks below are the
-    checks the script itself reports. Full logs are kept in <code>/tmp/gazelle-console</code>.
+    checks the script itself reports. Full logs are kept in <code>~/.cache/gazelle-console</code>. Stop ends the script and everything it started.
   </div>
   <div class="run">
     <div>
@@ -131,6 +131,7 @@
 <section id="activity">
   <p class="muted">Straight from Payment Hub's databases, newest first, refreshed every few seconds. A workflow
     link opens that payment's path in Zeebe Operate (console login, then demo / demo).</p>
+  <div id="activityErrors"></div>
   <h2>Batches</h2><div id="batches"></div>
   <h2>Transfers</h2><div id="transfers"></div>
   <h2>Vouchers</h2><div id="vouchers"></div>
@@ -214,17 +215,19 @@ async function watch(id) {
   poll();
 }
 async function poll() {
-  if (!SHOWN) return;
+  const shown = SHOWN;          // another run may be chosen while this request is out
+  if (!shown) return;
   let job;
-  try { job = await api(`/api/job?id=${SHOWN.id}&since=${SHOWN.since}`); }
-  catch (e) { $("#out").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-  SHOWN.lines.push(...job.lines); SHOWN.since = job.next;
+  try { job = await api(`/api/job?id=${shown.id}&since=${shown.since}`); }
+  catch (e) { if (SHOWN === shown) $("#out").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (SHOWN !== shown) return;
+  shown.lines.push(...job.lines); shown.since = job.next;
   const state = job.running ? `<span class="pill run">running ${Math.round((Date.now() / 1000 - job.started) / 60 * 10) / 10} min</span> <button class="plain" id="stop">Stop</button>`
     : `<span class="pill ${job.code === 0 ? "ok" : "bad"}">${job.code === 0 ? "PASSED" : `FAILED (exit ${job.code})`}</span> <span class="muted">log: <code>${esc(job.log)}</code></span>`;
   const checks = job.checks.length ? `<ul class="checks">${job.checks.map(c => `<li class="${c.passed === true ? "ok" : c.passed === false ? "bad" : "unk"}">${esc(c.text)}</li>`).join("")}</ul>` : "";
   const pre = $("#out pre.log"), atBottom = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
   $("#outTitle").textContent = job.title;
-  $("#out").innerHTML = `<div>${state}</div><div class="cmd">$ ${esc(job.command)}</div>${checks}<pre class="log">${esc(SHOWN.lines.join("\n"))}</pre>`;
+  $("#out").innerHTML = `<div>${state}</div><div class="cmd">$ ${esc(job.command)}</div>${checks}<pre class="log">${esc(shown.lines.join("\n"))}</pre>`;
   const p2 = $("#out pre.log"); if (atBottom) p2.scrollTop = p2.scrollHeight;
   setBusy(job.running);
   if (job.running) WATCH = setTimeout(poll, 1000); else { loadHistory(); }
@@ -250,11 +253,16 @@ const operate = key => key && key !== "NULL" ? `<a href="https://zeebe-operate.$
 const st = s => `<span class="s-${esc(s)}">${esc(s)}</span>`;
 const t = s => s && s !== "NULL" ? esc(s.replace(/\.\d+$/, "")) : "";
 const nul = s => s == null || /^null$/i.test(s) ? "" : esc(s);
+let ACTIVITY_BUSY = false;
 async function loadActivity() {
-  if (!$("#activity").classList.contains("on")) return;
-  let a;
-  try { a = await api("/api/activity"); }
-  catch (e) { $("#batches").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  if (ACTIVITY_BUSY || !$("#activity").classList.contains("on")) return;
+  ACTIVITY_BUSY = true;
+  try { showActivity(await api("/api/activity")); }
+  catch (e) { $("#batches").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  finally { ACTIVITY_BUSY = false; }
+}
+function showActivity(a) {
+  $("#activityErrors").innerHTML = a.errors.length ? `<p class="err">Couldn't read: ${a.errors.map(esc).join("; ")}</p>` : "";
   $("#batches").innerHTML = a.batches.length ? `<table><tr><th>Started</th><th>Tenant</th><th>Batch</th><th>Progress</th><th>Amount</th><th>Note</th><th></th></tr>${a.batches.map(b => {
     const tot = +b.total || 0, c = +b.completed || 0, f = +b.failed || 0, o = +b.ongoing || 0, w = n => tot ? `${100 * n / tot}%` : "0";
     return `<tr><td>${t(b.started)}</td><td>${esc(b.tenant)}</td><td class="mono">${esc(b.batchId)}${b.institution && b.institution !== "NULL" ? `<br><span class="muted">GovStack: ${esc(b.institution)}</span>` : ""}</td>

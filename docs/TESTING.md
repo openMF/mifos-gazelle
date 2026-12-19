@@ -51,10 +51,12 @@ An optional local web page with three tabs:
   - run any check below, or all of them.
 
   The output streams in, the command line is shown above it, and each check the script reports is ticked off.
-  Runs go one at a time, because they share the demo customers' balances. Logs are kept in `/tmp/gazelle-console`.
+  Runs go one at a time, because they share the demo customers' balances.
 - **Recent activity.** The latest batches, with paid / failed / ongoing bars, plus transfers and vouchers, read
   from Payment Hub's databases every few seconds. Each batch and transfer links to its workflow in Zeebe Operate,
   so you can watch a payment's path while a script runs.
+
+Stop ends the script and everything it started. Run logs are kept in `~/.cache/gazelle-console`.
 
 It needs only Python 3 and kubectl. It listens on 127.0.0.1 only, because anyone who can reach it can move demo
 money. Nothing else in Gazelle depends on it.
@@ -63,10 +65,10 @@ money. Nothing else in Gazelle depends on it.
 
 | Check | Script | Proves |
 |---|---|---|
-| Endpoints answer | `src/utils/test-scripts/verify-endpoints.sh` | Every ingress, and the services with no ingress, answer; a 5xx or no answer fails |
+| Endpoints answer | `src/utils/test-scripts/verify-endpoints.sh` | Gazelle's main endpoints answer: a critical one that gives a 5xx or no answer fails, an informational one only warns. The consoles answer 401 without their login. The internal services (account-mapper) are up and have no ingress |
 | Single payment through the switch | `src/utils/make-payment.sh -t greenbank -d bluebank -a 3 -v` | greenbank pays a bluebank customer through Mojaloop vNext: the payer's Fineract account is debited and the payee's credited |
 | Single payment on-us | `src/utils/make-payment.sh -t redbank -d redbank -a 2 -v` | redbank, a closed-loop bank, pays its own customer without the switch |
-| Batch payments | `src/utils/batch/verify-batches.py` | Five batch scenarios: Mojaloop and closed loop, GovStack and not, and a programme batch paid on-us at the payee's bank. For each batch:<br>- the payer's bank authorizes it;<br>- every row is paid and both sides' balances move;<br>- the batch's callback reaches the source.<br>account-mapper's GovStack records are read back first |
+| Batch payments | `src/utils/batch/verify-batches.py` | Five batch scenarios: Mojaloop and closed loop, GovStack and not, and a programme batch paid on-us at the payee's bank. For each batch:<br>- the payer's bank authorizes it;<br>- its workflow finishes and every transfer in it completes (Payment Hub's records);<br>- the batch's callback reaches the source.<br>account-mapper's GovStack records are read back first. It reads no account balances: the single payments and vouchers do |
 | Batch authorization | `src/utils/batch/verify-batch-authorization.py` | The payer's bank says yes to a batch it can fund. It says no, with the reason, for:<br>- insufficient funds;<br>- the wrong currency;<br>- an unknown payer or tenant;<br>- several payers in one batch.<br>A declined batch pays nothing, and the source is told |
 | GovStack: unknown payee | `src/utils/batch/verify-govstack-rejections.py` | A payee the account mapper doesn't know is left out, and the others are paid. The source gets `RJCT` / `AC03` naming that payee |
 | GovStack: prepayment validation | `src/utils/batch/verify-prepayment-validation.py` | Payment Hub says which rows it would refuse, without paying anything: `AC01` (no account), `AM12` (bad amount), `AC03` (unknown payee), `AM04` (the programme can't fund them) |
@@ -78,16 +80,17 @@ The Ops UI login is checked separately: log in at `https://ops.<domain>` as `mif
 
 ## Failures and edge cases the checks cover
 
-A payment system has to be right about failures as well as about payments. These are checked on every run:
+A payment system has to be right about failures as well as about payments. These are checked on every run, unless marked otherwise:
 
-- **Nothing is paid twice.** Each batch row's `request_id` pays once per tenant, across batches (see BULK.md). The
-  scripts send fresh IDs; the e2e suite's BD-017 checks that a repeat is refused.
+- **Nothing is paid twice.** A voucher redeemed a second time is refused (vouchers). Each batch row's `request_id`
+  pays once per tenant, across batches (see BULK.md). The scripts send fresh IDs, so only the e2e suite's BD-017
+  checks that a repeat is refused (`--e2e`).
 - **Declined means nothing moves.** A batch the payer's bank declines pays no row (batch authorization 7, 8). A
   voucher the payer can't afford is never created.
 - **The source is always told.** Every batch's callback, including declined and partly failed batches, is checked at
   Gazelle's source-BB stand-in, with the counts and the reason codes.
-- **Balances, not just status codes.** The single payments, batches and vouchers read both Fineract accounts before
-  and after.
+- **Balances, not just status codes.** The single payments and the voucher redemption read both Fineract accounts
+  before and after. The batch checks rely on Payment Hub's own records of each transfer.
 - **A late answer from the switch** ends a transfer as `UNKNOWN` and waits for an operator's decision; it doesn't
   wait forever (PHEE-477). `verify-batches.py` reports `UNKNOWN` transfers separately.
 
@@ -102,7 +105,7 @@ These are in the [release notes](RELEASE-NOTES.md) too:
 - **JSON (`RAW`) batches**: bulk-processor answers `queued` and starts nothing; only CSV batches are processed.
 - **`GET /channel/transfer/{id}`** answers 500 on Gazelle (PHEE-557).
 - **Mojaloop vNext Beta1's limits:**
-  - it doesn't enforce a transfer's expiry;
+  - it accepts a prepare that arrives after its expiry, and a fulfil after expiry still commits the transfer;
   - `GET /transfers` always says `COMMITTED`;
   - an amount below one currency unit stalls its transfers handler ([VNEXT-README](VNEXT-README.md)).
 - **Load and soak:** none of the above is a performance test. See `performance-testing/` for the JMeter plan.
