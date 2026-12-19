@@ -75,5 +75,45 @@ spec:
       value: "http://paymenthub-ee-account-mapper:80"
     - name: OPERATIONS_HOSTNAME
       value: "http://paymenthub-ee-bff:80"
+    # The BFF user the transfer status check takes an operations token as (PHEE-578): the
+    # BFF's demo user, as for bulk-processor. Without it the BFF answers 401.
+    - name: OPERATIONS_USERNAME
+      value: "mifos"
+    - name: OPERATIONS_PASSWORD
+      value: "password"
+    # vouchers' own address, which it gives as its callback URL (GAZ-400): the batch
+    # authorization's answer comes to /authorization/callbacks on the Spring port. Its
+    # default is an outside sandbox host.
+    - name: VOUCHER_HOSTNAME
+      value: "http://paymenthub-ee-vouchers:80"
+    # The payee lookup's answer comes to vouchers' Camel route, on port 5050 (PHEE-578).
+    - name: ACCOUNT_LOOKUP_CALLBACK_URL
+      value: "http://paymenthub-ee-vouchers:5050/accountLookup/Callback"
+    # The modality a payee is looked up by: mobile money (01), the payee's MSISDN at their bank,
+    # which the switch routes to that bank. A payee registered by bank account (00, as Gazelle's
+    # batch payees are) isn't paid: account numbers repeat across banks (PHEE-578).
+    - name: DEFAULTPAYMENTMODALITY
+      value: "01"
+    # How long a redeemed voucher's payment is watched: 18 checks, 10 seconds apart. vouchers'
+    # default, 3 checks 2 seconds apart, ends before a payment through the switch completes, and the
+    # voucher is then left used with its outcome unknown (PHEE-578).
+    - name: THRESHOLDDELAY
+      value: "PT10S"
+    - name: MAXRETRY
+      value: "18"
+    # The programme's payer, which funds vouchers and pays redeemed ones: greenbank's
+    # payer, the one Gazelle's Mojaloop batches use.
+    - name: PAYER_TENANT
+      value: "greenbank"
+    - name: PAYER_IDENTIFIER
+      value: "0413356886"
+    - name: PAYER_IDENTIFIERTYPE
+      value: "MSISDN"
+    # The payer's bank authorizes a voucher batch (PHEE-411, PHEE-493): connector-ams-mifosx
+    # checks the payer's balance.
+    - name: BATCH_AUTHORIZATION_CONTACTPOINT
+      value: "http://paymenthub-ee-connector-ams-mifosx:80"
+    # The old name, for the image Gazelle pins until GAZ-395 (it predates PHEE-411); the
+    # new build warns that it is ignored. Remove it with the pin bump.
     - name: MOCK_SCHEMA_HOSTNAME
       value: "http://paymenthub-ee-connector-mock-payment-schema:8080"
