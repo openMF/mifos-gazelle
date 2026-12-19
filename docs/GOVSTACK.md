@@ -133,7 +133,7 @@ The `payment_mode` column in the batch CSV determines the **routing mechanism**:
 
 ### How Payment Mode Affects Routing
 
-**Location:** [paymenthub-ee-connector-bulk/.../BatchTransferWorker.java:123-139](../paymenthub-ee-connector-bulk/src/main/java/org/mifos/connector/phee/zeebe/workers/implementation/BatchTransferWorker.java#L123-L139)
+**Location:** [paymenthub-ee-connector-bulk/.../BatchTransferWorker.java:123-139](https://github.com/openMF/paymenthub-ee-connector-bulk/blob/dev/src/main/java/org/mifos/connector/phee/zeebe/workers/implementation/BatchTransferWorker.java)
 
 ```java
 if("closedloop".equalsIgnoreCase(paymentMode)){
@@ -345,7 +345,7 @@ See `src/utils/batch/bulk-gazelle-mojaloop-4.csv` and `src/utils/batch/bulk-gaze
 
 ### 2. Batch De-bulking (GovStack Requirement)
 
-**Location:** [paymenthub-ee-bulk-processor/.../SplittingRoute.java:74-109](../paymenthub-ee-bulk-processor/src/main/java/org/mifos/processor/bulk/camel/routes/SplittingRoute.java#L74-L109)
+**Location:** [paymenthub-ee-bulk-processor/.../SplittingRoute.java:74-109](https://github.com/openMF/paymenthub-ee-bulk-processor/blob/dev/src/main/java/org/mifos/processor/bulk/camel/routes/SplittingRoute.java)
 
 **How it works:**
 - Original batch: 10 transactions to 3 different FSPs
@@ -510,9 +510,9 @@ String tenantId = exchange.getIn().getHeader("Platform-TenantId", String.class);
 // tenantId="redbank" → "PayerFundTransfer-redbank"
 ```
 
-### Helm Template Configuration
+### Where to change it
 
-See [Primary Configuration: Helm Chart Properties Files](#primary-configuration-helm-chart-properties-files) above. For standard deployments, `repos/ph_template/helm/gazelle/config/application-tenants.properties` is the single file to edit — no JAR rebuild required.
+See [Primary Configuration: Operator ConfigMap](#primary-configuration-operator-configmap) above. For standard deployments, `src/deployer/operators/paymenthub/config/cr/00-configmap.yaml` is the single file to edit. Apply it with `src/utils/apply-crs.sh`, then restart the components whose settings changed (they read it at start-up); no JAR rebuild is needed.
 
 ### Applying Configuration Changes (hostPath Mounts)
 

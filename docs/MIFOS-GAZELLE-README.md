@@ -14,7 +14,8 @@
 - [What to Do Next](#what-to-do-next)
   - [Deployed Web Consoles](#deployed-web-consoles)
   - [Test a Payment](#execute-a-transfer-from-greenbank-to-bluebank)
-  - [Test Bulk Processing](#bulk-processing)
+  - [Check every payment flow](TESTING.md)
+  - [Test Bulk Processing](BULK.md)
 - [Application Deployment Modes](#application-deployment-modes)
 - [Payment Hub EE Architecture](#payment-hub-ee-architecture)
 - [Cleanup](#cleanup)
@@ -25,7 +26,7 @@
 - [Development Status](#development-status)
 - [Known Issues](#known-issues)
 - [FAQ](#faq)
-- [Version Information](#version-information)
+- [Release Notes and Versions](RELEASE-NOTES.md)
 
 ---
 
