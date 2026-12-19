@@ -280,9 +280,8 @@ The mode is picked at run time by checking whether the CR exists. The operator i
 | `module` | No | Subdirectory of a multi-module repo that holds the service |
 | `branch_or_tag` | No | Your working branch or a tag (default: `base_branch`) |
 
-Sections sharing one repo (`importer-rdbms`/`zeebe-ops`/`importer-es`,
-`mock-payment`/`integration-test`) share one working tree, so give them the same
-`branch_or_tag`.
+Sections sharing one repo (`importer-rdbms`/`zeebe-ops`/`importer-es`) share one
+working tree, so give them the same `branch_or_tag`.
 
 ### Variable Expansion
 
@@ -312,7 +311,6 @@ branch_or_tag   = dev
 | `channel` | `paymenthub-ee-connector-channel` | `paymenthub-ee-connector-channel` |
 | `bulk-processor` | `paymenthub-ee-bulk-processor` | `paymenthub-ee-bulk-processor` |
 | `connector-bulk` | `paymenthub-ee-connector-bulk` | `paymenthub-ee-connector-bulk` |
-| `mock-payment` | `paymenthub-ee-e2e-tests` (`mock-payment-schema`) | `paymenthub-ee-connector-mock-payment-schema` |
 | `operations-app` | `paymenthub-ee-bff` | `paymenthub-ee-bff` |
 | `operationsui-react` | `paymenthub-ee-operationsui-react` (`dist`, webapp) | `paymenthub-ee-operationsui-react` |
 | `importer-rdbms` | `paymenthub-ee-data-pipeline` (`importer-rdbms`) | `paymenthub-ee-importer-rdbms` |
