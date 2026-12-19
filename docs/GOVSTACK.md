@@ -429,8 +429,10 @@ bpmns.tenants[2].flows.batch-transactions=bulk_processor-{dfspid}
 
 connector-channel takes its `payment-transfer` flows from `SPRING_APPLICATION_JSON` in its CR
 (`paymenthub-ee-connector-channel.yaml`), which replaces the whole tenant list: every tenant runs
-`PayerFundTransfer-{dfspid}`. Request-to-pay (`/channel/collection`, `/channel/transactionRequest`) has no
-flow on Gazelle.
+`PayerFundTransfer-{dfspid}`. Request-to-pay (`/channel/collection`, `/channel/transactionRequest`) keeps
+its existing mapping for greenbank and redbank, `minimal_mock_transfer_request-{dfspid}`, and isn't tested on
+Gazelle 2.1.0. That flow's payment steps run on mock-payment-schema, which Gazelle no longer deploys, so a
+request starts but doesn't finish.
 
 To add a new tenant or change a workflow mapping, edit `00-configmap.yaml` and re-apply the CRs:
 ```bash

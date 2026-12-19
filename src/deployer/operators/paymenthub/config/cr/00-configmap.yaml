@@ -91,12 +91,14 @@ data:
     # Greenbank - Payer using Mojaloop switch
     bpmns.tenants[0].id=greenbank
     bpmns.tenants[0].flows.payment-transfer=PayerFundTransfer-{dfspid}
+    bpmns.tenants[0].flows.outbound-transfer-request=minimal_mock_transfer_request-{dfspid}
     bpmns.tenants[0].flows.batch-transactions=bulk_processor-{dfspid}
     bpmns.tenants[0].flows.batch-transactions-govstack=bulk_processor_account_lookup-{dfspid}
 
     # Redbank - Payer, and the closed-loop bank: pays its own customers on-us
     bpmns.tenants[1].id=redbank
     bpmns.tenants[1].flows.payment-transfer=PayerFundTransfer-{dfspid}
+    bpmns.tenants[1].flows.outbound-transfer-request=minimal_mock_transfer_request-{dfspid}
     bpmns.tenants[1].flows.batch-transactions=bulk_processor-{dfspid}
     bpmns.tenants[1].flows.batch-transactions-govstack=bulk_processor_account_lookup-{dfspid}
 
