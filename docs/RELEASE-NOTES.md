@@ -17,9 +17,24 @@
 - **GovStack Cross-Border Payment Support** — Added `cert-manager` for CORS handling and a GovStack cross-border client deployment script with batch payment features
 - **Configurable Helm Timeout** — Helm chart install timeout is now configurable via `config.ini` (`startup_timeout`), replacing a hard-coded value
 - **Claude.md** — project file for Claude-code, it streamlines AI code development for claude-code users (/devs)
+- **On-us payments demo** (GAZ-381): redbank is a closed-loop bank. Programme accounts are set up at each bank on deploy, a GovStack source-BB stand-in receives batch callbacks and status pushes, and `verify-batches.py` checks Fineract balances.
+- **Postman collection** (GAZ-13): single payments, batches, the identity account mapper and the vNext lookups, runnable with newman (`docs/POSTMAN.md`).
+- **Add a MifosX tenant without a restart** (GAZ-389): `src/utils/test-scripts/add-tenant-live/add-tenant-runtime.sh`.
+- **Local Payment Hub builds survive a redeploy** (GAZ-385): components switched to local jars with `localdev.py` stay on them across `./run.sh -m deploy`.
+- **Check a deployment in one command** (GAZ-380): `src/utils/batch/verify-payment-flows.py` runs every payment-flow check (single payments, batches, batch authorization, GovStack rejections and prepayment validation, vouchers; with `--e2e` the Payment Hub e2e suite) and writes one report. See [TESTING.md](TESTING.md).
+- **Gazelle console** (GAZ-380), optional: `src/utils/console/gazelle-console.py` serves a local web page that links every deployed console with its demo login, runs the payment, batch and check scripts with their output streamed, and shows batches, transfers and vouchers as they happen, each linked to its workflow in Zeebe Operate.
+- **Vouchers end to end** (GAZ-400, PHEE-578): Gazelle deploys the voucher workflows, and `src/utils/batch/verify-vouchers.py` creates, activates, redeems and pays a voucher, and checks the refusals.
 
 ## Notable Changes
 
+- Infrastructure consoles are behind a login, internal Payment Hub services with no authentication have no ingress, and the batch-file bucket is private (GAZ-387, GAZ-366).
+- `verify-batches.py` waits for each batch workflow to finish and checks its callback, so it can't pass while a batch is still running or broken (PHEE-545, GAZ-378).
+- Deploy reliability: exact image pins, vNext readiness, and the vNext transfers handler no longer crashes after a restart (GAZ-378, GAZ-377).
+- Payment Hub CR fixes: the bff's refund URL, bulk-processor's ordering field, and settings that no component read (GAZ-385, GAZ-386).
+- `make-payment.sh -v` checks the payee's own account (GAZ-381).
+- `verify-batches.py` first reads account-mapper's GovStack records back (payment modality 00-04, address, bank, every payee in the CSV registered) and stops with exit status 2 if they're wrong; `--no-data-check` skips it (GAZ-380).
+- `src/utils/test-scripts/run-e2e-suite.sh` runs the paymenthub-ee-e2e-tests Cucumber suite inside the cluster (default tags `@gov and not @ext`) and copies its reports to `/tmp/gazelle-e2e-*`. On Gazelle 80 of 110 scenarios pass; `docs/BULK.md` lists the rest and why (bill pay and GSMA come in later releases; others assume mock payees or settings Gazelle doesn't have) (GAZ-380).
+- **mock-payment-schema is no longer deployed** (GAZ-392): Gazelle no longer deploys `paymenthub-ee-connector-mock-payment-schema`, and no payment runs on a `minimal_mock_*` workflow. Every tenant pays through `PayerFundTransfer` (on-us first); batch summaries come from the bff; batch authorization is the payer's bank. The mock stays in `paymenthub-ee-e2e-tests` for its Cucumber suite. Upgrading an existing deployment: `kubectl -n paymenthub delete paymenthubdeployment paymenthub-ee-connector-mock-payment-schema`.
 - Updated MifosX to the 25.12.25 release line — Apache Fineract 1.14.0 and a multi-architecture web-app build (GAZ-45)
 - Each MifosX module is reachable at its own hostname rather than through `kubectl port-forward` (GAZ-319)
 - The MifosX deploy now warns when an image referenced by the manifests cannot be found in a registry, instead of failing later as an image-pull error
@@ -52,30 +67,102 @@
 
 ## Payment Hub EE 2.0.0
 
-Gazelle 2.1.0 deploys Payment Hub EE 2.0.0: the `openMF/paymenthub-ee-*` repositories on Java 21 and Spring Boot 3.4, run by the Payment Hub Kubernetes operator from `PaymentHubDeployment` resources.
+Gazelle 2.1.0 deploys Payment Hub EE 2.0.0: the `openMF/paymenthub-ee-*` repositories on Java 21 and Spring Boot 3.4. The Payment Hub Kubernetes operator runs them from `PaymentHubDeployment` resources.
 
-**What works:**
-- single payments (`src/utils/make-payment.sh`);
-- all four batch scenarios: Mojaloop and closedloop, each with and without GovStack account lookup (`src/utils/batch/verify-batches.py`);
+**Tested on Gazelle, on the pinned images, with a clean deploy:**
+- single payments, through the switch and on-us (`src/utils/make-payment.sh`);
+- every batch scenario (`src/utils/batch/verify-batches.py`): Mojaloop and closed-loop, with and without GovStack account lookup, including a programme batch paid on-us at the payee's bank;
+- GovStack rejections and prepayment validation (`verify-govstack-rejections.py`, `verify-prepayment-validation.py`);
+- vouchers: a batch authorized by the payer's bank, then activation and redemption with payment through the switch; a second redemption refused; an unregistered payee reported and the voucher usable again (`verify-vouchers.py`);
 - the Operations UI for the three demo tenants (greenbank, bluebank, redbank), showing Payment Hub's real data.
+
+`src/utils/batch/verify-payment-flows.py` runs all of these in one go and writes a report; [TESTING.md](TESTING.md) says what each check proves and what isn't covered.
 
 ### Changes in this release
 
-- **The Operations API needs a token** (GAZ-371). The BFF runs with authorization on. The Operations UI and Gazelle's batch scripts get a token from the `paymenthub` Keycloak realm, and connector-bulk sends one on its batch detail call.
-- **A transfer the switch never answers no longer waits forever** (PHEE-476). It ends at the transfer's expiry plus a grace period. A rejected transfer is now imported as `FAILED`, not `COMPLETED`, and the bulk merge loop stops when it makes no progress.
-- **Batch figures are right** (PHEE-480, PHEE-427, PHEE-433):
-  - a running batch shows no completed time, and its start time stays put;
-  - closedloop amounts come from the transactions themselves;
-  - batch summary failures say why;
-  - mock-payment-schema's batch detail pages correctly.
-- **The Operations UI** shows amounts as Payment Hub returns them, not divided by 100 (PHEE-416). Its screens show Payment Hub's data, or an empty state, instead of bundled mock data, and Settings no longer reports saving what it didn't save (PHEE-468).
-- **Container images start Java in exec form** (PHEE-449), so environment variables with `-` in their names reach the application. Before, they were silently dropped.
-- **The Zeebe Kafka exporter is `paymenthub-ee-exporter` 2.0.0** (PHEE-465, GAZ-383). It's renamed from `hu.dpc` to `org.mifos.phee` packages, with the Zeebe Community License attached. A failed download now stops the broker's start, instead of starting it without its exporter.
-- **Old demo tenants removed** (gorilla, rhino, lion and others) from every repository and BPMN (PHEE-414).
-- **Exact image pins:** every Payment Hub image is pinned to the build of a known commit (GAZ-378, GAZ-349), listed below.
+**Payments end in a defined, visible outcome** (PHEE-478, PHEE-497):
+- a transfer the switch never answers ends at its expiry plus a grace period, instead of waiting forever (PHEE-476);
+- when the outcome is uncertain, Payment Hub asks the switch, shows the transfer as `UNKNOWN` or `EXCEPTION`, and waits for an explicit operator decision (PHEE-477);
+- a batch or lookup that fails is reported as failed: account lookup, ordering and channel errors reach the caller (PHEE-504 to PHEE-512).
+
+**No duplicate payments** (PHEE-499):
+- a repeated or concurrent transfer request, refund or re-delivered sub-batch pays once (PHEE-517, PHEE-518);
+- a retried payee credit or a repeated inbound Mojaloop transfer credits the payee once (PHEE-565);
+- a batch payment's `request_id` pays once per tenant (GAZ-390).
+
+**Closed-loop payments are real on-us payments** (PHEE-486):
+- a CLOSEDLOOP batch is split by the payee's bank;
+- each bank pays its own customers from the government's programme account there, as atomic Fineract transfers, never through the switch;
+- one bulk workflow serves ID-addressed and account-addressed payees (PHEE-490);
+- closed-loop transfers link to their sub-batch and show their own figures.
+
+**GovStack Payments Building Block:**
+- the source is told which payees the account lookup left out (PHEE-542);
+- a payee registered without a payment modality no longer fails the whole batch account lookup; it's left out and the rest are checked (PHEE-580 **[pending]**);
+- liquidity, programme and status-push controls (PHEE-492);
+- the account mapper follows the spec (PHEE-481):
+  - the `X-Callback-URL` header;
+  - an optional callback, with failures listed in the response;
+  - the ID type sent correctly;
+  - modality codes 02 = Voucher, 04 = Proxy;
+- `POST /batchtransactions/validation` (Prepayment_Validation, PHEE-491);
+- the payer's bank authorizes a batch against the payer's Fineract balance (getAuthorization, PHEE-493), under neutral `batch-authorization.*` settings, with the contract in bulk-processor's `docs/batch-authorization.md` (PHEE-411 **[pending]**).
+
+**Vouchers work end to end** (PHEE-578, GAZ-400 **[pending]**):
+- a voucher batch is authorized by the payer's bank before vouchers are made; a declined batch is reported to the source in JSON, with the bank's reason;
+- redemption with payment finds the payee through the account mapper and pays them from the payer's bank, and the source is told the outcome, success or failure;
+- a voucher whose payment fails can be used again; one whose payment's outcome is still unknown stays used until an operator checks it, so it can't be paid twice.
+
+**Money is exact** (PHEE-501):
+- decimal amounts (10.50) are accepted, stored, summed and shown exactly;
+- batches carry their currency;
+- Mojaloop transfers with decimal amounts now pass quoting (PHEE-532).
+
+**The operations data is right** (PHEE-500):
+- importer-rdbms records what the workflows did: payee-side amounts and parties, restarts, out-of-order and duplicate records, sub-batch figures;
+- a transient database error is retried instead of losing the record, and a record that can never import is dead-lettered for replay (PHEE-554);
+- the exporter reports failed flushes (PHEE-546).
+
+**The Operations UI:**
+- shows Payment Hub's data, never bundled mock data (PHEE-468);
+- amounts are not divided by 100 (PHEE-416);
+- batches and transfers are paged and filtered on the server;
+- new screens: a transfer detail view and a transaction request list;
+- the reporting charts work;
+- switching tenant refreshes the data;
+- controls that did nothing are removed (PHEE-496);
+- the tenant list comes from the deployment and the user's token (PHEE-556).
+
+**Security fixes:**
+- the Operations API needs a token (GAZ-371);
+- user endpoints no longer return password hashes (PHEE-513);
+- the user cache is keyed per tenant (PHEE-516);
+- batch intake validates its callback URL (PHEE-515);
+- account-mapper verifies TLS by default, ships no database credentials and masks identities in its logs (PHEE-514, parts 2–4);
+- core's committed default JWS key pair is removed (PHEE-544);
+- connector-mojaloop logs no party identifiers or payloads at INFO (PHEE-563).
+
+**Operations:**
+- images start Java in exec form, so environment variables with `-` in their names arrive (PHEE-449);
+- the operator restarts itself through a `/healthz` liveness probe if its resource watch stops (PHEE-543), or if a changed `PaymentHubDeployment` hasn't reached it within 2 minutes (`OPERATOR_STALE_AFTER_SECONDS`, PHEE-575 **[pending]**);
+- a `PaymentHubDeployment` can set its container's `imagePullPolicy`; Gazelle sets `IfNotPresent` on every component (PHEE-494 **[pending]**);
+- the Kafka exporter is `paymenthub-ee-exporter` 2.0.0, with `org.mifos.phee` packages (PHEE-465, GAZ-383);
+- the old demo tenants are gone (PHEE-414).
+
+**Breaking changes. Read before upgrading an existing deployment:**
+- **Payment modality codes 02 and 04 swap meaning** to follow the GovStack spec: 02 = Voucher, 04 = Proxy (PHEE-482). Beneficiaries registered with the old codes must be migrated.
+- **Batch authorization is a JSON request to the payer's bank** naming the payer, currency and tenant (PHEE-493). An authorizer built for the old request must change.
+- **bulk-processor has no default batch authorizer** (PHEE-411 **[pending]**). It pointed at mock-payment-schema. With authorization on (`config.authorization.enabled`, the default), set `batch-authorization.contactpoint`, or a batch stops at an incident that names the setting. The old names, `mock-payment-schema.contactpoint` (bulk-processor) and `mock_schema.hostname` (vouchers), still work in this release, with a startup warning.
+- **Database migrations run on the first start**, once per tenant, and a redeploy can't undo them:
+  - the bff's tenant schema: V46 refunds, V47 variable position, V48 decimal amounts and batch currency, V49 task record position;
+  - account-mapper: V4, one beneficiary per institution.
+
+  Back up the operations and account-mapper databases first.
+- **New Kafka topics:** importer-rdbms needs `zeebe-export.importer-rdbms.retry` and `zeebe-export.importer-rdbms.dlq` (Gazelle provisions both).
 
 ### Images
 
+<!-- GAZ-395: paste bump-pins.sh's table: component, image, built from (openMF dev commit). After tagging, the pins move to v2.0.0. -->
 | Component | Image | Built from (`openMF` dev) |
 |---|---|---|
 | account-mapper | `paymenthub-ee-account-mapper@sha256:7fdb89de…` | `26811c9` |
@@ -96,17 +183,34 @@ Gazelle 2.1.0 deploys Payment Hub EE 2.0.0: the `openMF/paymenthub-ee-*` reposit
 
 All images are on Docker Hub under `openmf/`. When the repositories are tagged `v2.0.0`, these pins move to the `v2.0.0` images.
 
-### Known limitations — Payment Hub EE
+### Known limitations: Payment Hub EE
 
-- **Mojaloop vNext Beta1 is deprecated upstream** (October 2025):
+- **Mojaloop vNext Beta1 is deprecated upstream** (October 2025), and Gazelle neither changes nor works around it:
   - it ignores a transfer's expiry on prepare and fulfil;
-  - `GET /transfers` always reports `COMMITTED`.
+  - `GET /transfers` always reports `COMMITTED`, so an `UNKNOWN` transfer can't be settled by asking the switch and needs an operator's decision;
+  - a Mojaloop transfer **below one currency unit** (for example 0.99) makes its transfers handler crash-loop and stalls every Mojaloop transfer after it. Don't send sub-unit Mojaloop amounts. To recover, run `./run.sh -m deploy -a vnext`.
+- **The service APIs that start payments have no authentication of their own:** connector-channel, bulk-processor's batch intake, account-mapper, and the payer bank's authorization endpoint. Only the BFF checks a token, and batch signatures are not verified. Gazelle exposes none of these internal services publicly. In any other deployment, restricting them is the deployer's job.
+- **connector-channel's transfer-status endpoint** (`GET /channel/transfer/{id}`) answers 500 on Gazelle: its token host isn't reachable in the cluster (PHEE-557).
+- **The Operations UI** logs in with the password grant (not Authorization Code + PKCE) and keeps its tokens in local storage. Roles are realm-wide and the UI makes no role checks yet. G2P payment configuration is read-only, and the vouchers screens are not connected.
+- **The operator can occasionally stop applying resource changes** after a watch error (seen after a k3s restart). Since PHEE-575 its liveness probe restarts it within about 5 minutes; to apply a change at once, run `kubectl -n paymenthub rollout restart deploy/paymenthub-ee-operator`. The watch error's cause isn't fixed.
+- **Not run end to end on Gazelle:**
+  - GSMA mobile money, M-Pesa, SLCB, CRM and P2G;
+  - notifications. Notifications send real SMS when a deployment's BPMNs trigger them; configure the provider keys first.
+- **Vouchers follow GovStack's voucher flow, not GovStack's voucher API.**
+  - The flow: vouchers created in a batch that the payer's bank authorizes, then activation, redemption with payment, status and cancellation.
+  - The API isn't GovStack's: vouchers serves its own paths, field names and error codes (`POST /vouchers`, `PUT /vouchers?command=…`, `GET /voucher/{serial}`), not GovStack's `/vouchers/voucher_preactivation` and the others. So GovStack's voucher conformance tests don't run against it yet.
+  - Who gets paid: a redemption pays the beneficiary named when the voucher was created, not a merchant named at redemption.
+  - Which account pays: every redemption pays from one configured payer account.
+  - Which payees can be paid: vouchers looks a payee up by one modality, `defaultPaymentModality` (01, mobile money, by default). A payee registered by bank account at another bank than the payer's isn't paid: account numbers repeat across banks, and Payment Hub can't route one to another bank yet (#207).
+  - Settings a deployment needs: `voucher.hostname` (vouchers' own address), `account-lookup.callback-url` when that address doesn't reach vouchers' Camel port (5050), and `operations.username` / `operations.password` for the payment status check when the BFF requires a login. vouchers' default polling (3 checks, 2 seconds apart) ends before a payment through the switch completes: Gazelle uses 18 checks, 10 seconds apart (`maxRetry`, `thresholdDelay`).
+  - GovStack's voucher API is planned for Payment Hub EE 2.1.0.
+- **`POST /batchtransactions` with `type: RAW`** (a JSON body instead of a CSV) answers `queued` with new IDs and starts nothing; only CSV batches are processed.
+- **A batch declined at authorization** reports totals of 0, except for the rows the row check refused. The batch's own status says it was declined.
+- **Request-to-pay isn't tested on Gazelle 2.1.0** ([below](#request-to-pay)).
 
-  Payment Hub works around neither. Payer transfers end at expiry plus grace instead (PHEE-476).
-- **Mojaloop transfers with decimal amounts fail at quoting** in this setup ("Quote already exists"); whole amounts work. Under investigation.
-- **The service APIs have no authentication of their own:** connector-channel, bulk-processor's batch intake and account-mapper. Only the BFF checks a token. Gazelle doesn't expose account-mapper; access to the other ingresses is the deployment's to restrict.
-- **The Operations UI logs in with the password grant** (not Authorization Code + PKCE), and keeps its tokens in the browser's local storage.
-- **Roles are realm-wide.** A user in two tenants has the same rights in both, and the UI makes no role checks yet.
+### Request-to-pay
+
+Request-to-pay isn't tested on Gazelle 2.1.0. Payment Hub keeps `POST /channel/collection` and `POST /channel/transactionRequest`, and Gazelle keeps its existing mapping of `/channel/collection` to `minimal_mock_transfer_request`. That flow's payment steps run on mock-payment-schema, which Gazelle no longer deploys, so a request starts and doesn't finish. `/channel/transactionRequest` has no flow on Gazelle. What request-to-pay becomes is decided with Payment Hub EE 2.1.0 (bill pay).
 
 ## Tickets
 
@@ -131,8 +235,36 @@ EPIC: [GAZ-268 - release 2.1.0](https://mifosforge.jira.com/browse/GAZ-268)<br>
 [GAZ-227 - commandline.sh allows parameters without preceding minus sign](https://mifosforge.jira.com/browse/GAZ-227)<br>
 [GAZ-259 - Improve deployment resilience](https://mifosforge.jira.com/browse/GAZ-259)<br>
 [GAZ-281 - Mastercard Test and help integrate solution into GovStack Sandbox Env](https://mifosforge.jira.com/browse/GAZ-281)<br>
+[GAZ-13 - Postman collection and environment for single payments, batches and the account mapper](https://mifosforge.jira.com/browse/GAZ-13)<br>
+[GAZ-360 - MifosX module images published under openmf/](https://mifosforge.jira.com/browse/GAZ-360)<br>
+[GAZ-380 - GovStack data check, the e2e suite, verify-payment-flows.py and the Gazelle console](https://mifosforge.jira.com/browse/GAZ-380)<br>
+[GAZ-381 - On-us payments: own-bank payees, redbank closed loop, the source-BB stand-in](https://mifosforge.jira.com/browse/GAZ-381)<br>
+[GAZ-385 - Gazelle housekeeping; localdev builds survive a redeploy](https://mifosforge.jira.com/browse/GAZ-385)<br>
+[GAZ-386 - CR fixes: the bff refund URL and bulk-processor ordering field](https://mifosforge.jira.com/browse/GAZ-386)<br>
+[GAZ-387 - Consoles behind a login; no ingress for unauthenticated services; private batch bucket](https://mifosforge.jira.com/browse/GAZ-387)<br>
+[GAZ-389 - Add a MifosX tenant to a running Fineract](https://mifosforge.jira.com/browse/GAZ-389)<br>
+[GAZ-390 - A batch request_id pays once per tenant](https://mifosforge.jira.com/browse/GAZ-390)<br>
+[GAZ-392 - mock-payment-schema no longer deployed](https://mifosforge.jira.com/browse/GAZ-392)<br>
+[GAZ-395 - Pin the final Payment Hub EE 2.0.0 images](https://mifosforge.jira.com/browse/GAZ-395)<br>
+[GAZ-400 - Vouchers end to end on Gazelle](https://mifosforge.jira.com/browse/GAZ-400)<br>
 
-Payment Hub EE 2.0.0 (stories [PHEE-478](https://mifosforge.jira.com/browse/PHEE-478) and [PHEE-479](https://mifosforge.jira.com/browse/PHEE-479)):<br>
+Payment Hub EE 2.0.0 is Jira epic [PHEE-409](https://mifosforge.jira.com/browse/PHEE-409). Stories:
+- PHEE-478: payment outcomes;
+- PHEE-479: Ops UI data;
+- PHEE-481: account mapper to GovStack;
+- PHEE-486: on-us closed loop;
+- PHEE-487: GovStack batch controls;
+- PHEE-496: Ops UI next steps;
+- PHEE-497: failures reported;
+- PHEE-498: API security;
+- PHEE-499: no duplicate payments;
+- PHEE-500: importer correctness;
+- PHEE-501: decimal money;
+- PHEE-418: Java 21 bug fixes.
+
+<!-- GAZ-395: list the keys, generated from done/FIXED-PHEE-2.0.0.md -->
+
+Among them:<br>
 [PHEE-476 - A transfer the switch never answers waits forever; rejected transfers import COMPLETED](https://mifosforge.jira.com/browse/PHEE-476)<br>
 [PHEE-480 - A running batch shows a completed time; its start time moves](https://mifosforge.jira.com/browse/PHEE-480)<br>
 [PHEE-416 - Ops UI shows every amount divided by 100](https://mifosforge.jira.com/browse/PHEE-416)<br>
