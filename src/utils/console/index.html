@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gazelle console</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #1d2430; --muted: #5d6878; --line: #dfe3ea;
+    --accent: #1f6feb; --ok: #1a7f37; --bad: #c62828; --warn: #9a6700; --code: #0f1720; --codeink: #d7dee8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0e1116; --panel: #161b22; --ink: #e6edf3; --muted: #9aa5b1; --line: #2b323c;
+            --accent: #58a6ff; --ok: #3fb950; --bad: #f85149; --warn: #d29922; --code: #0b0f14; --codeink: #c9d1d9; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 17px; margin: 0; }
+  header .domain { color: var(--muted); }
+  nav { margin-left: auto; display: flex; gap: 4px; }
+  nav button { border: 0; background: none; color: var(--muted); padding: 6px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
+  nav button.on { background: var(--bg); color: var(--ink); font-weight: 600; }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+  section { display: none; } section.on { display: block; }
+  h2 { font-size: 15px; margin: 24px 0 10px; } h2:first-child { margin-top: 0; }
+  .muted { color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 3px 10px; font-size: 13px; }
+  .chip.ok::before, .chip.bad::before { content: "●"; margin-right: 6px; }
+  .chip.ok::before { color: var(--ok); } .chip.bad::before { color: var(--bad); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .card a.title { font-weight: 600; color: var(--accent); text-decoration: none; }
+  .card a.title:hover { text-decoration: underline; }
+  .card .group { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .card .login { font-size: 12.5px; margin-top: 6px; }
+  .note { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 14px; margin: 12px 0; }
+  code { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); padding: 1px 5px; border-radius: 4px; }
+  details summary { cursor: pointer; color: var(--muted); margin: 12px 0 8px; }
+  .run { display: grid; grid-template-columns: 360px 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 900px) { .run { grid-template-columns: 1fr; } }
+  .item { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .item .head { display: flex; align-items: center; gap: 8px; }
+  .item .head b { flex: 1; }
+  .item p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+  .item label { display: block; font-size: 12.5px; margin-top: 8px; color: var(--muted); }
+  .item select, .item input[type=text] { width: 100%; padding: 5px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--ink); font: inherit; }
+  .item label.box { display: flex; gap: 6px; align-items: center; }
+  button.go { border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 6px; padding: 4px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+  button.go:disabled { opacity: .45; cursor: default; }
+  button.plain { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 6px; padding: 4px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+  .pill { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: var(--ok); } .pill.bad { color: var(--bad); border-color: var(--bad); } .pill.run { color: var(--warn); border-color: var(--warn); }
+  .out { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-height: 300px; }
+  .out .cmd { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); word-break: break-all; }
+  .checks { list-style: none; padding: 0; margin: 10px 0; }
+  .checks li { padding: 3px 0 3px 24px; position: relative; }
+  .checks li::before { position: absolute; left: 2px; font-weight: 700; }
+  .checks li.ok::before { content: "✓"; color: var(--ok); } .checks li.bad::before { content: "✗"; color: var(--bad); } .checks li.unk::before { content: "?"; color: var(--warn); }
+  pre.log { background: var(--code); color: var(--codeink); border-radius: 6px; padding: 10px 12px; max-height: 520px; overflow: auto; font: 12px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-word; margin: 10px 0 0; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 12px; background: var(--bg); }
+  tr:last-child td { border-bottom: 0; }
+  td.mono { font: 12px ui-monospace, Menlo, monospace; }
+  .s-COMPLETED, .s-UTILIZED, .s-ACTIVE { color: var(--ok); font-weight: 600; }
+  .s-FAILED, .s-ERROR, .s-EXCEPTION, .s-CANCELLED { color: var(--bad); font-weight: 600; }
+  .s-IN_PROGRESS, .s-UNKNOWN, .s-INACTIVE { color: var(--warn); font-weight: 600; }
+  .err { color: var(--bad); }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; display: flex; min-width: 80px; margin-top: 4px; }
+  .bar i { display: block; } .bar .c { background: var(--ok); } .bar .f { background: var(--bad); } .bar .o { background: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Gazelle console</h1>
+  <span class="domain" id="domain"></span>
+  <nav>
+    <button data-tab="consoles" class="on">Consoles</button>
+    <button data-tab="run">Run &amp; check</button>
+    <button data-tab="activity">Recent activity</button>
+  </nav>
+</header>
+<main>
+
+<section id="consoles" class="on">
+  <h2>Cluster</h2>
+  <div class="chips" id="pods"><span class="muted">Reading the cluster…</span></div>
+  <div id="podsBad"></div>
+
+  <h2>Consoles</h2>
+  <div class="grid" id="sites"></div>
+  <div class="note">
+    <b>Console login.</b> Zeebe Operate, Kibana, MinIO, Redpanda, Mongo Express and Elasticsearch sit behind a browser
+    login. The user is <code>admin</code>; read the password with
+    <code>kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.password}' | base64 -d</code>.
+    The first visit to each site asks you to accept Gazelle's self-signed certificate.
+  </div>
+  <details><summary>APIs (no web page)</summary><div class="grid" id="apis"></div></details>
+</section>
+
+<section id="run">
+  <div class="note">
+    Each button runs one of Gazelle's own scripts against this cluster, exactly as from a terminal; the command is
+    shown above its output. One runs at a time. A check passes when its script exits 0; the ticks below are the
+    checks the script itself reports. Full logs are kept in <code>/tmp/gazelle-console</code>.
+  </div>
+  <div class="run">
+    <div>
+      <h2>Do something</h2>
+      <div id="actions"></div>
+      <h2>Check the payment flows</h2>
+      <div class="item">
+        <div class="head"><b>All checks</b><span class="pill">~<span id="allMinutes"></span> min</span>
+          <button class="go" data-run="all">Run</button></div>
+        <p>Every check below, in order, with one report (<code>verify-payment-flows.py</code>). Stops early if the endpoints are down.</p>
+        <label class="box"><input type="checkbox" id="allE2e"> also the Payment Hub e2e suite (+12 min; 30 of its 110 scenarios are expected to fail)</label>
+      </div>
+      <div id="checks"></div>
+    </div>
+    <div>
+      <h2 id="outTitle">Output</h2>
+      <div class="out" id="out"><span class="muted">Run something on the left; its output and checks appear here.</span></div>
+      <h2>Earlier runs</h2>
+      <div id="history" class="muted">None yet.</div>
+    </div>
+  </div>
+</section>
+
+<section id="activity">
+  <p class="muted">Straight from Payment Hub's databases, newest first, refreshed every few seconds. A workflow
+    link opens that payment's path in Zeebe Operate (console login, then demo / demo).</p>
+  <h2>Batches</h2><div id="batches"></div>
+  <h2>Transfers</h2><div id="transfers"></div>
+  <h2>Vouchers</h2><div id="vouchers"></div>
+</section>
+
+</main>
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+let DOMAIN = "", CATALOGUE = null, WATCH = null, SHOWN = null;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+
+// ---- tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("section").forEach(s => s.classList.toggle("on", s.id === b.dataset.tab));
+  if (b.dataset.tab === "activity") loadActivity();
+});
+
+// ---- consoles
+async function loadPods() {
+  try {
+    const ns = await api("/api/pods");
+    $("#pods").innerHTML = ns.map(n => `<span class="chip ${n.ready === n.total ? "ok" : "bad"}">${esc(n.namespace)} ${n.ready}/${n.total}</span>`).join("");
+    const bad = ns.flatMap(n => n.notReady.map(p => `${n.namespace}/${p}`));
+    $("#podsBad").innerHTML = bad.length ? `<p class="err">Not ready: ${bad.map(esc).join(", ")}</p>` : "";
+  } catch (e) { $("#pods").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+async function loadSites() {
+  try {
+    const s = await api("/api/sites");
+    const card = x => `<div class="card"><div class="group">${esc(x.group)}</div>
+      <a class="title" href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>
+      <div class="muted">${esc(x.what)}</div><div class="muted" style="font-size:12px">${esc(x.host)}</div>
+      ${x.login ? `<div class="login">Login: ${esc(x.login)}</div>` : ""}</div>`;
+    $("#sites").innerHTML = s.filter(x => x.ui).map(card).join("") || `<p class="muted">No consoles found: is Gazelle deployed?</p>`;
+    $("#apis").innerHTML = s.filter(x => !x.ui).map(card).join("");
+  } catch (e) { $("#sites").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+// ---- run
+function form(item) {
+  const fields = Object.entries(item.params || {}).map(([name, p]) => {
+    if (p.bool) return `<label class="box"><input type="checkbox" name="${esc(name)}" ${p.default ? "checked" : ""}> ${esc(p.label)}</label>`;
+    if (p.choices) return `<label>${esc(p.label)}<select name="${esc(name)}">${p.choices.map(c => `<option ${c === p.default ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>`;
+    return `<label>${esc(p.label)}<input type="text" name="${esc(name)}" value="${esc(p.default)}"></label>`;
+  }).join("");
+  return `<div class="item" data-key="${esc(item.key)}"><div class="head"><b>${esc(item.title)}</b>
+    <span class="pill">~${item.minutes} min</span><span class="pill" data-last></span>
+    <button class="go" data-run="${esc(item.key)}">Run</button></div><p>${esc(item.proves)}</p>${fields}</div>`;
+}
+function values(key) {
+  const v = {};
+  if (key === "all") { v.e2e = $("#allE2e").checked; return v; }
+  document.querySelectorAll(`.item[data-key="${key}"] [name]`).forEach(el => v[el.name] = el.type === "checkbox" ? el.checked : el.value);
+  return v;
+}
+document.addEventListener("click", async ev => {
+  const b = ev.target.closest("[data-run]");
+  if (b) {
+    try { const job = await api("/api/run", {key: b.dataset.run, values: values(b.dataset.run)}); watch(job.id); }
+    catch (e) { alert(e.message); }
+  }
+  const h = ev.target.closest("[data-show]");
+  if (h) watch(h.dataset.show);
+  if (ev.target.id === "stop") { try { await api("/api/stop", {}); } catch (e) { alert(e.message); } }
+});
+function setBusy(busy) { document.querySelectorAll("button.go").forEach(b => b.disabled = busy); }
+
+async function watch(id) {
+  clearTimeout(WATCH);
+  SHOWN = {id, since: 0, lines: []};
+  $("#out").innerHTML = `<span class="muted">Starting…</span>`;
+  poll();
+}
+async function poll() {
+  if (!SHOWN) return;
+  let job;
+  try { job = await api(`/api/job?id=${SHOWN.id}&since=${SHOWN.since}`); }
+  catch (e) { $("#out").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  SHOWN.lines.push(...job.lines); SHOWN.since = job.next;
+  const state = job.running ? `<span class="pill run">running ${Math.round((Date.now() / 1000 - job.started) / 60 * 10) / 10} min</span> <button class="plain" id="stop">Stop</button>`
+    : `<span class="pill ${job.code === 0 ? "ok" : "bad"}">${job.code === 0 ? "PASSED" : `FAILED (exit ${job.code})`}</span> <span class="muted">log: <code>${esc(job.log)}</code></span>`;
+  const checks = job.checks.length ? `<ul class="checks">${job.checks.map(c => `<li class="${c.passed === true ? "ok" : c.passed === false ? "bad" : "unk"}">${esc(c.text)}</li>`).join("")}</ul>` : "";
+  const pre = $("#out pre.log"), atBottom = !pre || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
+  $("#outTitle").textContent = job.title;
+  $("#out").innerHTML = `<div>${state}</div><div class="cmd">$ ${esc(job.command)}</div>${checks}<pre class="log">${esc(SHOWN.lines.join("\n"))}</pre>`;
+  const p2 = $("#out pre.log"); if (atBottom) p2.scrollTop = p2.scrollHeight;
+  setBusy(job.running);
+  if (job.running) WATCH = setTimeout(poll, 1000); else { loadHistory(); }
+}
+async function loadHistory() {
+  const jobs = await api("/api/jobs").catch(() => []);
+  setBusy(jobs.some(j => j.running));
+  $("#history").innerHTML = jobs.length ? `<table><tr><th>Run</th><th>Started</th><th>Result</th><th>Checks</th></tr>${jobs.map(j =>
+    `<tr><td><a href="#" data-show="${j.id}">${esc(j.title)}</a></td><td>${new Date(j.started * 1000).toLocaleTimeString()}</td>
+     <td>${j.running ? `<span class="pill run">running</span>` : `<span class="pill ${j.code === 0 ? "ok" : "bad"}">${j.code === 0 ? "passed" : "failed"}</span>`}</td>
+     <td>${j.checks.filter(c => c.passed).length}/${j.checks.length}</td></tr>`).join("")}</table>` : "None yet.";
+  document.querySelectorAll(".item[data-key]").forEach(el => {
+    const last = jobs.find(j => j.key === el.dataset.key && !j.running), pill = $("[data-last]", el);
+    if (pill) { pill.textContent = last ? (last.code === 0 ? "passed" : "failed") : ""; pill.className = "pill" + (last ? (last.code === 0 ? " ok" : " bad") : ""); pill.style.display = last ? "" : "none"; }
+  });
+  const running = jobs.find(j => j.running);
+  if (running && (!SHOWN || SHOWN.id !== running.id)) watch(running.id);
+}
+document.addEventListener("click", ev => { if (ev.target.matches("a[data-show]")) ev.preventDefault(); });
+
+// ---- activity
+const operate = key => key && key !== "NULL" ? `<a href="https://zeebe-operate.${esc(DOMAIN)}/processes/${esc(key)}" target="_blank" rel="noopener">workflow</a>` : "";
+const st = s => `<span class="s-${esc(s)}">${esc(s)}</span>`;
+const t = s => s && s !== "NULL" ? esc(s.replace(/\.\d+$/, "")) : "";
+const nul = s => s == null || /^null$/i.test(s) ? "" : esc(s);
+async function loadActivity() {
+  if (!$("#activity").classList.contains("on")) return;
+  let a;
+  try { a = await api("/api/activity"); }
+  catch (e) { $("#batches").innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+  $("#batches").innerHTML = a.batches.length ? `<table><tr><th>Started</th><th>Tenant</th><th>Batch</th><th>Progress</th><th>Amount</th><th>Note</th><th></th></tr>${a.batches.map(b => {
+    const tot = +b.total || 0, c = +b.completed || 0, f = +b.failed || 0, o = +b.ongoing || 0, w = n => tot ? `${100 * n / tot}%` : "0";
+    return `<tr><td>${t(b.started)}</td><td>${esc(b.tenant)}</td><td class="mono">${esc(b.batchId)}${b.institution && b.institution !== "NULL" ? `<br><span class="muted">GovStack: ${esc(b.institution)}</span>` : ""}</td>
+      <td>${c} paid, ${f} failed, ${o} ongoing of ${tot}<div class="bar"><i class="c" style="width:${w(c)}"></i><i class="f" style="width:${w(f)}"></i><i class="o" style="width:${w(o)}"></i></div></td>
+      <td>${nul(b.amount)} ${nul(b.currency)}</td><td>${nul(b.note)}</td><td>${operate(b.workflow)}</td></tr>`; }).join("")}</table>` : `<p class="muted">No batches yet.</p>`;
+  $("#transfers").innerHTML = a.transfers.length ? `<table><tr><th>Started</th><th>Tenant</th><th>Status</th><th>Amount</th><th>Payer</th><th>Payee</th><th>Transaction</th><th></th></tr>${a.transfers.map(x =>
+    `<tr><td>${t(x.started)}</td><td>${esc(x.tenant)} <span class="muted">${nul(x.direction).toLowerCase()}</span></td><td>${st(x.status)}${x.error && x.error !== "NULL" ? `<br><span class="muted">${esc(x.error.slice(0, 120))}</span>` : ""}</td>
+     <td>${nul(x.amount)} ${nul(x.currency)}</td><td>${nul(x.payer)} <span class="muted">${nul(x.payerBank)}</span></td><td>${nul(x.payee)} <span class="muted">${nul(x.payeeBank)}</span></td>
+     <td class="mono">${nul(x.transactionId)}${x.batchId && x.batchId !== "NULL" ? `<br><span class="muted">batch ${esc(x.batchId)}</span>` : ""}</td><td>${operate(x.workflow)}</td></tr>`).join("")}</table>` : `<p class="muted">No transfers yet.</p>`;
+  $("#vouchers").innerHTML = a.vouchers.length ? `<table><tr><th>Created</th><th>Serial</th><th>Status</th><th>Amount</th><th>Payee</th><th>Batch</th></tr>${a.vouchers.map(v =>
+    `<tr><td>${t(v.created)}</td><td class="mono">${esc(v.serial)}</td><td>${st(v.status)}</td><td>${nul(v.amount)} ${nul(v.currency)}</td><td>${nul(v.payee)}</td><td class="mono">${nul(v.batchId)}</td></tr>`).join("")}</table>` : `<p class="muted">No vouchers yet.</p>`;
+}
+
+// ---- start
+(async () => {
+  try {
+    CATALOGUE = await api("/api/catalogue");
+    DOMAIN = CATALOGUE.domain; $("#domain").textContent = DOMAIN;
+    $("#actions").innerHTML = CATALOGUE.actions.map(form).join("");
+    $("#checks").innerHTML = CATALOGUE.checks.map(form).join("");
+    $("#allMinutes").textContent = CATALOGUE.checks.filter(c => !c.optional).reduce((n, c) => n + c.minutes, 0);
+  } catch (e) { $("#actions").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  loadPods(); loadSites(); loadHistory();
+  setInterval(loadPods, 15000);
+  setInterval(() => loadActivity(), 5000);
+})();
+</script>
+</body>
+</html>
