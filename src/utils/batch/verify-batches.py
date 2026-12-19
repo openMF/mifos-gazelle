@@ -355,9 +355,10 @@ def _in_cluster_curl(args):
 
 
 def callback_receiver_present():
-    """Whether the source-BB stand-in is up to receive batch callbacks: it answers a PUT to the path with 405."""
-    status, _ = _in_cluster_http("PUT", CALLBACK_URL.format("probe"))
-    return status == 405
+    """Whether the source-BB stand-in is up to receive batch callbacks: its readiness path answers 200 "ok".
+    (It answered a PUT with 405, which the probe used; since GAZ-400 it stores vouchers' PUT callbacks.)"""
+    status, body = _in_cluster_http("GET", _submit.SOURCE_BB_CALLBACK_BASE + "/")
+    return status == 200 and body.strip() == "ok"
 
 
 def wait_for_callback(correlation_id, timeout=60, poll_interval=5):
