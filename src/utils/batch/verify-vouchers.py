@@ -17,7 +17,9 @@ Checks:
   3. redeeming it with payment: the source is told it succeeded, the payee's account at bluebank is credited with
      the voucher's amount and the payer's at greenbank debited;
   4. redeeming it again: refused, and the source is told;
-  5. redeeming a voucher whose payee isn't registered: the source is told why, and the voucher can be used again.
+  5. redeeming a voucher whose payee isn't registered: the source is told why, and the voucher can be used again;
+  6. creating a voucher worth more than the payer's balance: the payer's bank declines the batch, and the source is
+     told why, in JSON (PHEE-578).
 
 Usage: verify-vouchers.py [--config config.ini] [--msisdn 0495822412] [--amount 3]
 Exit code 0 when every check passes.
@@ -40,6 +42,7 @@ REGISTERING_INSTITUTION = "greenbank"     # who registered Gazelle's payees in a
 PAYER = ("greenbank", "0413356886")       # the vouchers CR's PAYER_TENANT and PAYER_IDENTIFIER
 PAYEE_BANK = "bluebank"
 UNREGISTERED = "0400000000"
+DECLINED_AMOUNT = 100000000      # more than the payer holds, so its bank answers N
 
 
 def _load(name, path):
@@ -70,12 +73,15 @@ def callback_url(kind):
 
 
 def wait_for_callback(url, timeout=120):
-    """The callback the stand-in received at url, as JSON, or None after the timeout."""
+    """The callback the stand-in received at url, as JSON ({"notJson": body} if it isn't), or None after the timeout."""
     deadline = time.time() + timeout
     while time.time() < deadline:
         status, body = in_cluster("GET", url)
         if status == 200 and body:
-            return json.loads(body)
+            try:
+                return json.loads(body)
+            except json.JSONDecodeError:
+                return {"notJson": body}
         time.sleep(3)
     return None
 
@@ -207,6 +213,12 @@ def main():
         print(f"    redeem: HTTP {status}, callback {json.dumps(callback)[:200]}")
         after = voucher_status(serial)
         checks.append(("unregistered payee: the voucher can be used again (ACTIVE, 02)", after == "02", after))
+
+    status, callback = create_voucher(payee, DECLINED_AMOUNT)
+    checks.append(("more than the payer's balance: the payer's bank declines the batch, and the source is told why",
+                   status == 202 and (callback or {}).get("status") == "FAILED"
+                   and "didn't authorize" in (callback or {}).get("reason", ""), (status, callback)))
+    print(f"    declined create: HTTP {status}, callback {json.dumps(callback)[:200]}")
 
     failed = 0
     for name, passed, seen in checks:
