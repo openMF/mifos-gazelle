@@ -46,6 +46,8 @@ Scenarios:
 | 4 | Closedloop / GovStack (on-us) | redbank | yes |
 | 5 | Programme / Closedloop at redbank: greenbank's SocialWelfare programme pays redbank's customers; the rows are handed to redbank and paid there, on-us, from the programme's account at redbank | greenbank | yes |
 
+Before the GovStack scenarios it reads account-mapper's data back (GAZ-380): every beneficiary of the registering institutions used must have a two-digit payment modality (`00`-`04`), a financial address and a Gazelle bank, and the CSV's payees must be registered. If not, it stops with exit status 2 and says what's wrong (for example, a one-digit modality means account-mapper needs PHEE-474; a missing payee means re-running `generate-mifos-vnext-data.py`). `--no-data-check` skips it.
+
 `verify-govstack-rejections.py` checks the GovStack failure path: a payee the account mapper doesn't know is left out, counted as failed, and reported to the source. See [ON-US.md](ON-US.md).
 
 ### `src/utils/batch/list-tenants.py`
@@ -88,6 +90,16 @@ Pass `--govstack` to `submit-batch.py` to send the `X-Registering-Institution-ID
 Prerequisites: identity-account-mapper must be populated (run `register-beneficiaries.py` or `generate-mifos-vnext-data.py --regenerate`).
 
 See [GOVSTACK.md](GOVSTACK.md) for the full architecture.
+
+### The e2e `@gov` suite: `src/utils/test-scripts/run-e2e-suite.sh`
+Runs the `paymenthub-ee-e2e-tests` Cucumber suite (GovStack API conformance) against this cluster. The suite needs Payment Hub's in-cluster services and receives their callbacks on its own WireMock, so the script runs it in a pod (`gazelle-e2e-runner`) with a Service in front of it, passes Gazelle's addresses and tenants, copies the reports to `/tmp/gazelle-e2e-<date>-<time>`, and removes the pod.
+
+```bash
+src/utils/test-scripts/run-e2e-suite.sh                          # '@gov and not @ext', openMF dev
+src/utils/test-scripts/run-e2e-suite.sh -s ~/paymenthub-ee-e2e-tests -n 'PV-00'   # a local clone, two scenarios
+```
+
+The split: the e2e suite checks the GovStack APIs scenario by scenario; Gazelle's scripts check that the deployment works end to end and that the data Gazelle loads is right. Not every `@gov` scenario passes on Gazelle: some need services Gazelle doesn't run yet (bill pay comes in Payment Hub 2.1.0).
 
 ---
 
