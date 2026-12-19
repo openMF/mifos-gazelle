@@ -273,14 +273,17 @@ Add the following to your **local** `/etc/hosts` (or Windows `C:\Windows\System3
 
 ```
 # Linux/macOS
-<VM-IP> fineract.mifos.gazelle.test mifos.mifos.gazelle.test
+<VM-IP> mifos.mifos.gazelle.test workflow.mifos.gazelle.test credit-bureau.mifos.gazelle.test loan-module.mifos.gazelle.test message-gateway.mifos.gazelle.test
 
 # Windows (one per line)
 <VM-IP> mifos.mifos.gazelle.test
-<VM-IP> fineract.mifos.gazelle.test
+<VM-IP> workflow.mifos.gazelle.test
+<VM-IP> credit-bureau.mifos.gazelle.test
+<VM-IP> loan-module.mifos.gazelle.test
+<VM-IP> message-gateway.mifos.gazelle.test
 ```
 
-Login at https://mifos.mifos.gazelle.test with user `mifos` / password `password`. Select tenant: `default`, `greenbank`, or `bluebank`.
+Login at https://mifos.mifos.gazelle.test with user `mifos` / password `password`. Select tenant: `default`, `greenbank`, `bluebank` or `redbank`.
 
 For the MifosX components Gazelle deploys — Fineract, the web app, reporting, the workflow engine and credit bureau integration — and how to use each, see [MIFOSX.md](MIFOSX.md).
 
@@ -305,13 +308,20 @@ For the MifosX components Gazelle deploys — Fineract, the web app, reporting, 
 
 ```
 # Linux/macOS
-<VM-IP> ops.mifos.gazelle.test minio-console.mifos.gazelle.test zeebe-operate.mifos.gazelle.test
+<VM-IP> ops.mifos.gazelle.test ops-bk.mifos.gazelle.test keycloak-ops.mifos.gazelle.test minio-console.mifos.gazelle.test zeebe-operate.mifos.gazelle.test bulk-processor.mifos.gazelle.test channel.mifos.gazelle.test vouchers.mifos.gazelle.test
 
 # Windows (one per line)
 <VM-IP> ops.mifos.gazelle.test
+<VM-IP> ops-bk.mifos.gazelle.test
+<VM-IP> keycloak-ops.mifos.gazelle.test
 <VM-IP> minio-console.mifos.gazelle.test
 <VM-IP> zeebe-operate.mifos.gazelle.test
+<VM-IP> bulk-processor.mifos.gazelle.test
+<VM-IP> channel.mifos.gazelle.test
+<VM-IP> vouchers.mifos.gazelle.test
 ```
+
+The Operations Web UI (`ops`) needs `ops-bk` (its API) and `keycloak-ops` (its login) as well. `setup-env.sh` writes the full list, including hosts for optional components, on a local cluster.
 
 ---
 
@@ -326,7 +336,7 @@ export KIBANA_URL=https://kibana.mifos.gazelle.test
 ./src/utils/kibana-dashboard-setup.sh
 ```
 
-The script imports objects from `repos/ph_template/Kibana Visualisations/` in the correct order: index patterns → searches → visualizations → lenses → dashboards. It reports a success/failure count on completion.
+The script imports objects from `src/utils/kibana-dashboards/` in the correct order: index patterns → searches → visualizations → lenses → dashboards. It reports a success/failure count on completion.
 
 Access Kibana at https://kibana.mifos.gazelle.test (add to `/etc/hosts` as shown in [vNext Host Configuration](#vnext)).
 
@@ -388,7 +398,7 @@ Mifos Gazelle deploys four default tenants: `default`, `greenbank`, `bluebank` a
 
 ## Known Issues
 
-- Helm tests (`helm test phee`) have not been updated to reflect the latest Payment Hub EE changes — WIP, expect failures.
+- The Payment Hub EE Helm tests (`helm test`) no longer apply: the components are deployed by the operator. Check a deployment with `src/utils/batch/verify-payment-flows.py` instead ([TESTING.md](TESTING.md)).
 - Docker Hub rate limits (100 pulls/6 hrs per IP for anonymous users) can cause image pull failures — set credentials in `config/config.ini` under `[dockerhub]` to authenticate. See [FAQ](#docker-hub-rate-limit-errors-during-deployment).
 - On 16GB systems, occasional pod OOM events require a pod restart or re-run
 - Kubernetes Single-node only in Local Mode (no technical barrier; just not yet tested multi-node)
@@ -409,7 +419,7 @@ MifosX runs Liquibase database migrations on first boot, which can take several 
 
 ```ini
 [general]
-startup_timeout = 600   # default — modern hardware
+startup_timeout = 1200  # default — modern hardware
 startup_timeout = 1800  # Raspberry Pi or slow disks
 ```
 
@@ -446,8 +456,9 @@ This is expected. During batch processing, individual transfer records pass thro
 
 The database is always the authoritative source:
 ```bash
-kubectl exec -n paymenthub operationsmysql-0 -- env MYSQL_PWD=ethieTieCh8ahv mysql -uroot tenants \
-  -e "SELECT batch_id, total_transactions, completed, status FROM batches ORDER BY id DESC LIMIT 5\G"
+# each tenant has its own database: greenbank, bluebank, redbank
+kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" greenbank \
+  -e "SELECT BATCH_ID, TOTAL_TRANSACTIONS, COMPLETED, FAILED, STATUS FROM batches ORDER BY ID DESC LIMIT 5"'
 ```
 
 ### MifosX fails to start / Liquibase migration error
@@ -458,10 +469,10 @@ kubectl logs -n mifosx -l app=fineract-server --tail=200
 kubectl describe pod -n mifosx -l app=fineract-server
 ```
 
-If the pod keeps restarting, check MySQL is healthy:
+If the pod keeps restarting, check PostgreSQL (Fineract's database) is healthy:
 ```bash
 kubectl get pods -n infra
-kubectl logs -n infra -l app=mysql --tail=50
+kubectl logs -n infra postgres-0 --tail=50
 ```
 
 ### Cannot reach web UIs in browser
@@ -484,9 +495,8 @@ This reruns only the data generation and loading step — it does not redeploy a
 # Check MifosX has clients in greenbank and bluebank tenants
 ./src/utils/view-mifos-transactions.py
 
-# Check vNext oracle has MSISDN registrations
-kubectl exec -n vnext -l app=account-lookup-svc -- \
-  curl -s http://localhost:3030/participants/MSISDN/0413356886
+# Check a payment between two banks goes through, the vNext lookup included
+./src/utils/batch/verify-payment-flows.py --only endpoints payment-interop
 ```
 
 ### MifosX Login issue
