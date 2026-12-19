@@ -28,6 +28,8 @@ Exit status:
 """
 
 import contextlib
+import csv
+import json
 import subprocess
 import importlib.util
 import io
@@ -267,6 +269,82 @@ def _in_cluster_http(method, url):
         out = subprocess.run(
             ["kubectl", "-n", "paymenthub", "exec", "deploy/paymenthub-ee-bulk-processor", "-c",
              "paymenthub-ee-bulk-processor", "--", "curl", "-s", "-X", method, "-w", "\n%{http_code}", url],
+            capture_output=True, text=True, timeout=30)
+        if out.returncode != 0:
+            return None, out.stderr.strip()
+        body, _, status = out.stdout.rpartition("\n")
+        return int(status), body
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+
+
+ACCOUNT_MAPPER = "http://paymenthub-ee-account-mapper:80"
+MODALITIES = {"00", "01", "02", "03", "04"}   # ACCOUNT_ID, MSISDN, VOUCHER, WALLET_ID, VIRTUAL_ADDRESS
+BANKS = {"greenbank", "bluebank", "redbank"}
+
+
+def fetch_beneficiaries(institution, page_size=100):
+    """Every beneficiary account-mapper holds for a registering institution, or raises RuntimeError."""
+    records, page = [], 0
+    while True:
+        status, body = _in_cluster_curl(["-H", f"X-Registering-Institution-ID: {institution}",
+                                         f"{ACCOUNT_MAPPER}/beneficiaries?page={page}&pageSize={page_size}"])
+        if status != 200:
+            raise RuntimeError(f"GET /beneficiaries for {institution}: HTTP {status} {body[:200]}")
+        data = json.loads(body)
+        records += data.get("content") or []
+        if data.get("last", True):
+            return records
+        page += 1
+
+
+def govstack_data_problems(scenarios):
+    """GAZ-380: what's wrong with the account-mapper data the GovStack scenarios rely on, as messages; empty when
+    it's right. Read-only. Each registering institution's records must have a two-digit payment modality (00-04),
+    a financial address and a Gazelle bank, and the CSV's payees must be registered there. The batches use only
+    the payee identity, address and bank, so a wrong modality (PHEE-474) would otherwise go unnoticed."""
+    problems = []
+    payees_by_institution = {}
+    for scenario in scenarios:
+        if not scenario["govstack"]:
+            continue
+        institution = scenario.get("registering_institution") or scenario["tenant"]
+        with open(scenario["csv"], newline="") as f:
+            payees = {row["payee_identifier"] for row in csv.DictReader(f)}
+        payees_by_institution.setdefault(institution, set()).update(payees)
+    for institution, payees in payees_by_institution.items():
+        try:
+            records = fetch_beneficiaries(institution)
+        except (RuntimeError, ValueError) as e:
+            problems.append(f"{institution}: can't read account-mapper's beneficiaries ({e})")
+            continue
+        numeric = [r for r in records if str(r.get("paymentModality")) in {"0", "1", "2", "3", "4"}]
+        if numeric:
+            problems.append(f"{institution}: {len(numeric)} {'beneficiary has' if len(numeric) == 1 else 'beneficiaries have'} a one-digit payment modality "
+                            f"(e.g. {numeric[0].get('payeeIdentity')}: '{numeric[0].get('paymentModality')}'): "
+                            "account-mapper stores the modality as a number and needs PHEE-474")
+        for r in records:
+            who = f"{institution}: beneficiary {r.get('payeeIdentity')}"
+            modality = str(r.get("paymentModality"))
+            if modality not in MODALITIES and r not in numeric:
+                problems.append(f"{who} has payment modality '{modality}', not one of 00-04")
+            if not (r.get("financialAddress") or "").strip():
+                problems.append(f"{who} has no financial address")
+            if r.get("bankingInstitutionCode") not in BANKS:
+                problems.append(f"{who} has bank '{r.get('bankingInstitutionCode')}', not a Gazelle bank")
+        registered = {r.get("payeeIdentity") for r in records}
+        for payee in sorted(payees - registered):
+            problems.append(f"{institution}: the CSV's payee {payee} isn't registered in account-mapper "
+                            "(re-run generate-mifos-vnext-data.py)")
+    return problems
+
+
+def _in_cluster_curl(args):
+    """(status, body) of a curl made from bulk-processor's pod with these extra arguments, or (None, error)."""
+    try:
+        out = subprocess.run(
+            ["kubectl", "-n", "paymenthub", "exec", "deploy/paymenthub-ee-bulk-processor", "-c",
+             "paymenthub-ee-bulk-processor", "--", "curl", "-s", "-w", "\n%{http_code}", *args],
             capture_output=True, text=True, timeout=30)
         if out.returncode != 0:
             return None, out.stderr.strip()
@@ -562,8 +640,14 @@ Prerequisites for GovStack scenarios:
   identity-account-mapper must be populated — run:
     generate-mifos-vnext-data.py --regenerate
 
+Before the GovStack scenarios, account-mapper's data is read back (GAZ-380): every
+beneficiary of the registering institutions used has a two-digit payment modality
+(00-04), a financial address and a Gazelle bank, and the CSV's payees are registered.
+Skip it with --no-data-check.
+
 Exit status: 0 all scenarios passed; 1 a scenario failed, timed out or wasn't
-submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
+submitted; 2 setup problem (config or CSV missing, MifosX data not loaded,
+account-mapper data wrong).
         """,
     )
     parser.add_argument("-c", "--config", type=lambda p: Path(p).expanduser(), default=DEFAULT_CFG,
@@ -578,6 +662,8 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
                         help="Skip per-transfer detail output")
     parser.add_argument("--no-callback-check", action="store_true",
                         help="Don't check that each batch's callback reached the source-BB stand-in")
+    parser.add_argument("--no-data-check", action="store_true",
+                        help="Don't check account-mapper's data before the GovStack scenarios (GAZ-380)")
     parser.add_argument("--interactive", "-I", action="store_true",
                         help="Interactive mode — choose scenarios and options via prompts")
     args = parser.parse_args()
@@ -610,6 +696,19 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             print(f"  • {issue}")
         print(data_hint)
         sys.exit(2)
+
+    # GAZ-380: the GovStack scenarios pass even if account-mapper stores wrong data, so read it back first.
+    govstack = [s for s in args.scenarios if s["govstack"]]
+    if govstack and not args.no_data_check:
+        problems = govstack_data_problems(govstack)
+        if problems:
+            print(fail(f"\nError: account-mapper's GovStack data is wrong ({len(problems)} problem(s)):"))
+            for problem in problems[:20]:
+                print(f"  • {problem}")
+            if len(problems) > 20:
+                print(f"  • … and {len(problems) - 20} more")
+            sys.exit(2)
+        print(ok("account-mapper's GovStack data checked: two-digit modalities, addresses, banks, the CSV's payees"))
 
     # Namespaces the batch flows through. A restart in any of them while a batch is
     # stalled (e.g. a Mojaloop vNext Beta1 service that crashed and came back) counts
