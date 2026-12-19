@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # demo-loan-module.sh -- end-to-end demo / smoke test of the Loan Assessment
-# module (openMF/reactive-loan-module).
+# module (openMF/mifos-x-reactive-loan-module).
 #
 # The module is event-driven: it does not accept requests directly. You create
 # loan activity in Fineract, Fineract publishes a LoanCreatedBusinessEvent to
