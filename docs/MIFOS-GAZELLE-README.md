@@ -162,7 +162,7 @@ Once `kubectl get pods -A` or `~/local/bin/k9s` shows all pods running:
 
 | Console | URL | Login |
 |---------|-----|-------|
-| Operations Web | https://ops.mifos.gazelle.test | — |
+| Operations Web | https://ops.mifos.gazelle.test | mifos / password (select tenant: `greenbank`, `bluebank` or `redbank`) |
 | Zeebe Operate (BPMN monitor) | https://zeebe-operate.mifos.gazelle.test | console login*, then demo / demo |
 | MinIO Console (object storage) | https://minio-console.mifos.gazelle.test | console login*, then root / password |
 | Kibana (payment dashboards) | https://kibana.mifos.gazelle.test | console login* |
@@ -209,10 +209,15 @@ To view the resulting transaction history across all tenants:
 ```
 
 **Observe the results:**
-- **Zeebe Operate** at https://zeebe-operate.mifos.gazelle.test (login: demo/demo) → Dashboard → PayerFundTransfer-greenbank → see the BPMN execution path (blue line)
-- **Payment Hub Operations Web** at https://ops.mifos.gazelle.test → paymenthub → transfers
+- **Zeebe Operate** at https://zeebe-operate.mifos.gazelle.test (console login, then demo/demo) → Dashboard → PayerFundTransfer-greenbank → see the BPMN execution path (blue line)
+- **Payment Hub Operations Web** at https://ops.mifos.gazelle.test (login: mifos/password, tenant greenbank) → transfers
 - **vNext Admin UI** at https://vnextadmin.mifos.gazelle.test (login: admin/superMegaPass) → quotes and transfers
 - **MifosX** at https://mifos.mifos.gazelle.test (login: mifos/password, tenant: greenbank or bluebank) → institution → clients → account → transactions (payer starts at $5000). See [known issues](#known-issues) for workarounds if issues with login
+
+`./src/utils/make-payment.sh -v` checks both accounts after the payment. To check every payment flow at once
+(single payments, batches, GovStack, vouchers), run `src/utils/batch/verify-payment-flows.py`. The optional Gazelle
+console runs the same scripts from a web page and shows payments as they happen. Both are described in
+[Checking a Deployment](TESTING.md).
 
 
 ---
