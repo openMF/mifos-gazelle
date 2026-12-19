@@ -11,7 +11,6 @@ OUTPUT_FILE="grok-upload-contents.txt"
 DEFAULT_TARGET_DIRS=(
   "mifos-gazelle"
   "ph-ee-bulk-processor"
-  "ph-ee-connector-mock-payment-schema"
   "ph-ee-connector-channel"
   "ph-ee-id-account-validator-impl"
   "ph-ee-connector-mojaloop-java"
