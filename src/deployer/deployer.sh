@@ -361,7 +361,7 @@ deploy_apps() {
         fi
         ;;
       "paymenthub")
-        deploy_ph
+        deploy_ph || return 1
         ;;
       "mastercard-demo")
         if [[ "$redeploy" == "true" ]]; then
