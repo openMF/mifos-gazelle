@@ -99,7 +99,22 @@ src/utils/test-scripts/run-e2e-suite.sh                          # '@gov and not
 src/utils/test-scripts/run-e2e-suite.sh -s ~/paymenthub-ee-e2e-tests -n 'PV-00'   # a local clone, two scenarios
 ```
 
-The split: the e2e suite checks the GovStack APIs scenario by scenario; Gazelle's scripts check that the deployment works end to end and that the data Gazelle loads is right. Not every `@gov` scenario passes on Gazelle: some need services Gazelle doesn't run yet (bill pay comes in Payment Hub 2.1.0).
+The split: the e2e suite checks the GovStack APIs scenario by scenario; Gazelle's scripts check that the deployment works end to end and that the data Gazelle loads is right.
+
+The suite was written against mock-payment-schema, which authorizes every batch and pays every payee. On Gazelle the payer's bank authorizes batches against a real balance, so the script tells the suite to send its batch files with greenbank's payer and fresh request IDs, and vouchers worth 10 USD (`BATCH_PAYER_IDENTIFIER`, `BATCH_FRESH_REQUEST_IDS`, `VOUCHER_CURRENCY`, `VOUCHER_AMOUNT`; suites from before these settings ignore them).
+
+**What to expect** (2026-12-19, e2e-tests `local/trunk`): 79 of the 110 `@gov and not @ext` scenarios pass. The other 31 fail for known reasons:
+
+| Scenarios | Why they fail on Gazelle |
+|---|---|
+| Bill pay: BI, BP, RTP, BS (14) | Bill pay isn't on Gazelle yet (Payment Hub 2.1.0) |
+| PPV-003 | GSMA isn't on Gazelle yet (Payment Hub 2.2.0) |
+| TS-001, TS-002 | connector-channel's transaction-state call gets 401 from the bff (PHEE-557) |
+| JWS-002 | Batch responses are signed only with JWS on; Gazelle runs with it off (security, Payment Hub 2.3.0) |
+| APT-001 | Checks mock-payment-schema's health; Gazelle doesn't deploy the mock |
+| PPV-02 (2), PPV-04 | The suite registers payees with no account and expects them back from the lookup; Gazelle checks each payee's account, so they're left out |
+| BD-003, BD-007, BD-011, BD-013, BD-015, BD-019, MFT-002 | They expect every payment to complete within 25 seconds; the demo payees don't exist on Gazelle, so the payments fail (or are still running) |
+| BD-012, BD-017 | Not sorted yet (a test-side error with a REST batch; de-duplication notes) |
 
 ---
 

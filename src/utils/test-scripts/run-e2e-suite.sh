@@ -49,6 +49,13 @@ Gazelle defaults passed to the suite (override with -e):
   BILL_PAY_CONTACTPOINT  http://paymenthub-ee-p2g:8080
   OPERATIONS_APP_AUTH_ENABLED  true (Gazelle's bff wants a login)
   MOCK_PAYMENT_SCHEMA_CONTACTPOINT  connector-ams-mifosx, Gazelle's batch authorizer (no mock is deployed)
+  ML_CONNECTOR_CONTACTPOINT  http://paymenthub-ee-connector-mojaloop:8080 (its actuator's port)
+  VOUCHER_CURRENCY, VOUCHER_AMOUNT  USD and 10: the payer's bank authorizes the voucher batch against
+                      greenbank's USD payer (suites from before PHEE-580 ignore them)
+  BATCH_PAYER_IDENTIFIER(_TYPE)  0413356886 (MSISDN), greenbank's payer: the batch files' own payers exist only
+                      behind mock-payment-schema, so the payer's bank would decline every batch
+  BATCH_FRESH_REQUEST_IDS  true: each batch file is sent with new request IDs; connector-channel answers a
+                      repeated ID with its first answer, so a re-sent demo file would start no payments
   tenants             paymentbb1=redbank, paymentbb2=greenbank, payerfsp=greenbank,
                       payeefsp1/3=bluebank, payeefsp2=redbank, the default tenant greenbank
 
@@ -144,6 +151,16 @@ ENVS=(
   "OPERATIONS_APP_AUTH_ENABLED=true"
   # Gazelle deploys no mock-payment-schema (GAZ-392): its batch authorizer is the payer's bank
   "MOCK_PAYMENT_SCHEMA_CONTACTPOINT=http://paymenthub-ee-connector-ams-mifosx:80"
+  # the suite reads only connector-mojaloop's actuator through this; Gazelle serves it on 8080
+  "ML_CONNECTOR_CONTACTPOINT=http://paymenthub-ee-connector-mojaloop:8080"
+  # vouchers' batch is authorized by the payer's bank against a real USD balance (the suite's default is 9000 SGD)
+  "VOUCHER_CURRENCY=USD"
+  "VOUCHER_AMOUNT=10"
+  # the batch files' payers exist only behind the mock; greenbank's payer (as verify-vouchers.py) can be authorized
+  "BATCH_PAYER_IDENTIFIER=0413356886"
+  "BATCH_PAYER_IDENTIFIER_TYPE=MSISDN"
+  # connector-channel replays its first answer to a repeated request ID, so every batch file gets new ones
+  "BATCH_FRESH_REQUEST_IDS=true"
   "DEFAULTS_TENANT=greenbank"
   "TENANTCONFIG_TENANTS_PAYMENTBB1=redbank"
   "TENANTCONFIG_TENANTS_PAYMENTBB2=greenbank"
