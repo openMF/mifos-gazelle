@@ -56,6 +56,7 @@
       <bpmn:incoming>Flow_0b379n1</bpmn:incoming>
       <bpmn:incoming>Flow_0cxqoa1</bpmn:incoming>
       <bpmn:incoming>Flow_1xscxb6</bpmn:incoming>
+      <bpmn:incoming>Flow_transferNotStarted</bpmn:incoming>
       <bpmn:outgoing>Flow_0olwtrb</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:exclusiveGateway id="Gateway_1jsuuxk" default="Flow_0cdt1mv">
@@ -87,11 +88,12 @@
     <bpmn:exclusiveGateway id="Gateway_1uean6m">
       <bpmn:incoming>Flow_0mlf0kh</bpmn:incoming>
       <bpmn:outgoing>Flow_0doccdo</bpmn:outgoing>
+      <bpmn:outgoing>Flow_transferNotStarted</bpmn:outgoing>
       <bpmn:outgoing>Flow_0p17skk</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:sequenceFlow id="Flow_0mlf0kh" sourceRef="call-transfer-API" targetRef="Gateway_1uean6m" />
     <bpmn:sequenceFlow id="Flow_0doccdo" sourceRef="Gateway_1uean6m" targetRef="check-transfer-status">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=paymentAdvice = false</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=transferStarted = true and paymentAdvice = false</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:exclusiveGateway id="Gateway_1pjjhq0" default="Flow_1xscxb6">
       <bpmn:incoming>Flow_1w6372d</bpmn:incoming>
@@ -115,8 +117,11 @@
       <bpmn:incoming>Flow_0j9qhau</bpmn:incoming>
       <bpmn:outgoing>Flow_16j97ct</bpmn:outgoing>
     </bpmn:serviceTask>
+    <bpmn:sequenceFlow id="Flow_transferNotStarted" name="transfer not started" sourceRef="Gateway_1uean6m" targetRef="send-failure-voucher">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=transferStarted = false</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_0p17skk" sourceRef="Gateway_1uean6m" targetRef="voucher-status-send-callback">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=paymentAdvice = true</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">=transferStarted = true and paymentAdvice = true</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_0j9qhau" sourceRef="Gateway_06s4atd" targetRef="voucher-status-send-callback" />
     <bpmn:sequenceFlow id="Flow_16j97ct" sourceRef="voucher-status-send-callback" targetRef="Event_1iy2h0w" />
@@ -135,6 +140,11 @@
       <bpmndi:BPMNEdge id="Flow_0j9qhau_di" bpmnElement="Flow_0j9qhau">
         <di:waypoint x="1655" y="410" />
         <di:waypoint x="1750" y="410" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_transferNotStarted_di" bpmnElement="Flow_transferNotStarted">
+        <di:waypoint x="1150" y="385" />
+        <di:waypoint x="1150" y="120" />
+        <di:waypoint x="1580" y="120" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_0p17skk_di" bpmnElement="Flow_0p17skk">
         <di:waypoint x="1150" y="435" />
