@@ -8,6 +8,7 @@ spec:
   domain: GAZELLE_DOMAIN
   replicas: 1
   image: docker.io/openmf/paymenthub-ee-operationsui-react:dev-6edef73
+  imagePullPolicy: IfNotPresent
   containerPort: 80
   resources:
     limits:

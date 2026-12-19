@@ -17,6 +17,7 @@ spec:
   # CI/CD wired up yet and no published Docker image -- pinned to the last working
   # ph-ee-connector-crm image until openmf/paymenthub-ee-connector-crm is published.
   image: docker.io/openmf/ph-ee-connector-crm:v1.1.0
+  imagePullPolicy: IfNotPresent
   containerPort: 8080
   resources:
     limits:

@@ -23,6 +23,7 @@ spec:
   # 5000 hosts the beneficiary CRUD rest() routes only. Verified end-to-end
   # live: POST /channel/transfer on 8443 returns 200 with a transactionId.
   image: docker.io/openmf/paymenthub-ee-connector-channel:dev-a73bb9e
+  imagePullPolicy: IfNotPresent
   containerPort: 8443
   resources:
     limits:
