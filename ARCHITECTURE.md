@@ -9,9 +9,11 @@ Mifos Gazelle is primarily a deployment tool it allows for deployment of multipl
 
 ## DPGs deployable
 
-- MifosX v250621 including Apache Fineract v1.12.0 (SNAPSHOT)
-- Payment Hub Enterprise Edition (PHEE) v2.0.0 Beta
+- MifosX: Apache Fineract 1.14.0, the MifosX web app, and the workflow engine, credit bureau and loan assessment modules
+- Payment Hub Enterprise Edition (PHEE) 2.0.0
 - Mojaloop vNext Beta1
+
+The images and their pinned versions are listed in [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md).
 
 
 ## Languages and modules used
