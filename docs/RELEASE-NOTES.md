@@ -50,6 +50,64 @@
 
 `docs/MIFOSX.md` carries the full list along with troubleshooting.
 
+## Payment Hub EE 2.0.0
+
+Gazelle 2.1.0 deploys Payment Hub EE 2.0.0: the `openMF/paymenthub-ee-*` repositories on Java 21 and Spring Boot 3.4, run by the Payment Hub Kubernetes operator from `PaymentHubDeployment` resources.
+
+**What works:**
+- single payments (`src/utils/make-payment.sh`);
+- all four batch scenarios: Mojaloop and closedloop, each with and without GovStack account lookup (`src/utils/batch/verify-batches.py`);
+- the Operations UI for the three demo tenants (greenbank, bluebank, redbank), showing Payment Hub's real data.
+
+### Changes in this release
+
+- **The Operations API needs a token** (GAZ-371). The BFF runs with authorization on. The Operations UI and Gazelle's batch scripts get a token from the `paymenthub` Keycloak realm, and connector-bulk sends one on its batch detail call.
+- **A transfer the switch never answers no longer waits forever** (PHEE-476). It ends at the transfer's expiry plus a grace period. A rejected transfer is now imported as `FAILED`, not `COMPLETED`, and the bulk merge loop stops when it makes no progress.
+- **Batch figures are right** (PHEE-480, PHEE-427, PHEE-433):
+  - a running batch shows no completed time, and its start time stays put;
+  - closedloop amounts come from the transactions themselves;
+  - batch summary failures say why;
+  - mock-payment-schema's batch detail pages correctly.
+- **The Operations UI** shows amounts as Payment Hub returns them, not divided by 100 (PHEE-416). Its screens show Payment Hub's data, or an empty state, instead of bundled mock data, and Settings no longer reports saving what it didn't save (PHEE-468).
+- **Container images start Java in exec form** (PHEE-449), so environment variables with `-` in their names reach the application. Before, they were silently dropped.
+- **The Zeebe Kafka exporter is `paymenthub-ee-exporter` 2.0.0** (PHEE-465, GAZ-383). It's renamed from `hu.dpc` to `org.mifos.phee` packages, with the Zeebe Community License attached. A failed download now stops the broker's start, instead of starting it without its exporter.
+- **Old demo tenants removed** (gorilla, rhino, lion and others) from every repository and BPMN (PHEE-414).
+- **Exact image pins:** every Payment Hub image is pinned to the build of a known commit (GAZ-378, GAZ-349), listed below.
+
+### Images
+
+| Component | Image | Built from (`openMF` dev) |
+|---|---|---|
+| account-mapper | `paymenthub-ee-account-mapper@sha256:7fdb89de…` | `26811c9` |
+| bff | `paymenthub-ee-bff:dev-fde7aca` | `fde7aca` |
+| bulk-processor | `paymenthub-ee-bulk-processor:dev-9d1332f` | `9d1332f` |
+| connector-ams-mifosx | `paymenthub-ee-connector-ams-mifosx:dev-bf91d06` | `bf91d06` |
+| connector-bulk | `paymenthub-ee-connector-bulk:dev-6e0a0bf` | `6e0a0bf` |
+| connector-channel | `paymenthub-ee-connector-channel:dev-a73bb9e` | `a73bb9e` |
+| connector-mojaloop | `paymenthub-ee-connector-mojaloop:dev-ec1dbec` | `ec1dbec` |
+| mock-payment-schema (e2e-tests) | `paymenthub-ee-connector-mock-payment-schema:dev-2a72898` | `2a72898` |
+| importer-rdbms, importer-es, zeebe-ops (data-pipeline) | `paymenthub-ee-importer-rdbms:dev-286ea05`, `…-importer-es:dev-286ea05`, `…-zeebe-ops:dev-286ea05` | `286ea05` |
+| Kafka exporter (data-pipeline) | `paymenthub-ee-exporter-2.0.0.mifos-20261128.012627-1.jar` (Mifos JFrog) | `286ea05` |
+| notifications | `paymenthub-ee-notifications:dev-517a570` | `517a570` |
+| operationsui-react | `paymenthub-ee-operationsui-react:dev-6edef73` | `6edef73` |
+| p2g | `paymenthub-ee-p2g:dev-58449c3` | `58449c3` |
+| vouchers | `paymenthub-ee-vouchers:dev-87a8b95` | `87a8b95` |
+| operator (k8s-operators) | `paymenthub-ee-k8s-operators:dev-7350a2c` | `7350a2c` |
+
+All images are on Docker Hub under `openmf/`. When the repositories are tagged `v2.0.0`, these pins move to the `v2.0.0` images.
+
+### Known limitations — Payment Hub EE
+
+- **Mojaloop vNext Beta1 is deprecated upstream** (October 2025):
+  - it ignores a transfer's expiry on prepare and fulfil;
+  - `GET /transfers` always reports `COMMITTED`.
+
+  Payment Hub works around neither. Payer transfers end at expiry plus grace instead (PHEE-476).
+- **Mojaloop transfers with decimal amounts fail at quoting** in this setup ("Quote already exists"); whole amounts work. Under investigation.
+- **The service APIs have no authentication of their own:** connector-channel, bulk-processor's batch intake and account-mapper. Only the BFF checks a token. Gazelle doesn't expose account-mapper; access to the other ingresses is the deployment's to restrict.
+- **The Operations UI logs in with the password grant** (not Authorization Code + PKCE), and keeps its tokens in the browser's local storage.
+- **Roles are realm-wide.** A user in two tenants has the same rights in both, and the UI makes no role checks yet.
+
 ## Tickets
 
 EPIC: [GAZ-268 - release 2.1.0](https://mifosforge.jira.com/browse/GAZ-268)<br>
@@ -73,6 +131,23 @@ EPIC: [GAZ-268 - release 2.1.0](https://mifosforge.jira.com/browse/GAZ-268)<br>
 [GAZ-227 - commandline.sh allows parameters without preceding minus sign](https://mifosforge.jira.com/browse/GAZ-227)<br>
 [GAZ-259 - Improve deployment resilience](https://mifosforge.jira.com/browse/GAZ-259)<br>
 [GAZ-281 - Mastercard Test and help integrate solution into GovStack Sandbox Env](https://mifosforge.jira.com/browse/GAZ-281)<br>
+
+Payment Hub EE 2.0.0 (stories [PHEE-478](https://mifosforge.jira.com/browse/PHEE-478) and [PHEE-479](https://mifosforge.jira.com/browse/PHEE-479)):<br>
+[PHEE-476 - A transfer the switch never answers waits forever; rejected transfers import COMPLETED](https://mifosforge.jira.com/browse/PHEE-476)<br>
+[PHEE-480 - A running batch shows a completed time; its start time moves](https://mifosforge.jira.com/browse/PHEE-480)<br>
+[PHEE-416 - Ops UI shows every amount divided by 100](https://mifosforge.jira.com/browse/PHEE-416)<br>
+[PHEE-468 - Ops UI screens show bundled mock data, and fake write success](https://mifosforge.jira.com/browse/PHEE-468)<br>
+[PHEE-449 - A shell-form image CMD drops env vars with - in the name](https://mifosforge.jira.com/browse/PHEE-449)<br>
+[PHEE-427 - connector-bulk issues from its PR #6](https://mifosforge.jira.com/browse/PHEE-427)<br>
+[PHEE-433 - e2e-tests issues from its PR #4](https://mifosforge.jira.com/browse/PHEE-433)<br>
+[PHEE-424 - connector-mm-gsma Docker and other issues from its PR #5](https://mifosforge.jira.com/browse/PHEE-424)<br>
+[PHEE-465 - Zeebe Community License code in the exporter; hu.dpc package names](https://mifosforge.jira.com/browse/PHEE-465)<br>
+[PHEE-414 - Remove gorilla and other old tenants](https://mifosforge.jira.com/browse/PHEE-414)<br>
+[GAZ-371 - Run the BFF with authorization on](https://mifosforge.jira.com/browse/GAZ-371)<br>
+[GAZ-377 - vNext transfers handler crash](https://mifosforge.jira.com/browse/GAZ-377)<br>
+[GAZ-378 - Deploy and test reliability](https://mifosforge.jira.com/browse/GAZ-378)<br>
+[GAZ-383 - Use the published paymenthub-ee-exporter jar](https://mifosforge.jira.com/browse/GAZ-383)<br>
+[GAZ-349 - Release preparations](https://mifosforge.jira.com/browse/GAZ-349)<br>
 
 ---
 

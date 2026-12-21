@@ -4,20 +4,31 @@ verify-batches.py
 
 Submits and verifies bulk batch scenarios via the operations-app REST API.
 
-Default: all 4 non-Mastercard scenarios.
+Default: all 5 non-Mastercard scenarios.
   1. Mojaloop  / Non-GovStack  (tenant: greenbank)
   2. Closedloop / Non-GovStack  (tenant: redbank)
   3. Mojaloop  / GovStack       (tenant: greenbank --govstack)
   4. Closedloop / GovStack       (tenant: redbank   --govstack)
+  5. Programme / Closedloop at redbank (tenant: greenbank --govstack, programme SocialWelfare):
+     greenbank's programme pays redbank's customers; the rows are handed to redbank and paid
+     there on-us from the programme's account at redbank (PHEE-486, GAZ-381)
 
 Usage:
   ./verify-batches.py                    # uses config/config.ini (project default)
   ./verify-batches.py -c ~/tomconfig.ini
   ./verify-batches.py --timeout 180
   ./verify-batches.py -I                 # interactive — choose scenarios + options
+
+Exit status:
+  0  every scenario passed
+  1  a scenario failed, timed out, wasn't submitted, or left transfers UNKNOWN
+     (Payment Hub doesn't know whether the switch committed them, the payer's
+     hold is kept, and an operator has to decide)
+  2  setup problem (config or CSV file missing, MifosX data not loaded)
 """
 
 import contextlib
+import subprocess
 import importlib.util
 import io
 import sys
@@ -46,10 +57,13 @@ _submit = _load_module("submit_batch", _SCRIPT_DIR / "submit-batch.py")
 
 load_config           = _utils.load_config
 get_gazelle_domain    = _utils.get_gazelle_domain
+ops_headers           = _utils.ops_headers
+set_ops_config        = _utils.set_ops_config
 FALLBACK_TENANTS      = _utils.FALLBACK_TENANTS
 check_data_loaded     = _utils.check_data_loaded
 count_zeebe_incidents = _utils.count_zeebe_incidents
 get_k8s_error_pods    = _utils.get_k8s_error_pods
+get_pod_states        = _utils.get_pod_states
 run_submit            = _submit.run_submit
 DEFAULT_SECRET_KEY    = _submit.DEFAULT_SECRET_KEY
 
@@ -87,6 +101,19 @@ SCENARIOS = [
         "tenant":   "redbank",
         "govstack": True,
     },
+    {
+        # The same redbank payees, now paid by greenbank's programme: the payer columns are replaced
+        # by the programme's account (bulk-processor's budget-account.*), the CLOSEDLOOP rows are
+        # handed to redbank, checked there (payee accounts, the programme's funds) and paid on-us.
+        # Results are read from greenbank, where the programme batch was submitted.
+        "name":                    "Programme / Closedloop at redbank",
+        "csv":                     CLOSEDLOOP_CSV,
+        "tenant":                  "greenbank",
+        "govstack":                True,
+        "registering_institution": "greenbank",
+        "program":                 "SocialWelfare",
+        "stall_timeout":           180,   # two flows: the programme batch, then redbank's crediting batch
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -113,7 +140,7 @@ def bold(msg): return f"{BOLD}{msg}{RESET}"
 def submit_scenario(scenario, config_path):
     """
     Run the submission pipeline for a scenario.
-    Returns (batch_id: str|None, success: bool).
+    Returns (batch_id: str|None, success: bool, correlation_id: str|None).
     """
     # Suppress the verbose per-step output from run_submit
     buf = io.StringIO()
@@ -123,44 +150,55 @@ def submit_scenario(scenario, config_path):
             config_path=config_path,
             tenant=scenario["tenant"],
             govstack=scenario["govstack"],
-            registering_institution=None,
-            program=None,
+            registering_institution=scenario.get("registering_institution"),
+            program=scenario.get("program"),
             secret_key=DEFAULT_SECRET_KEY,
             debug=False,
             show_curl=False,
         )
 
     if response is None:
-        return None, False
+        return None, False, None
 
+    correlation_id = response.get("_correlationId")
     # Extract batch_id from PollingPath
     polling_path = response.get("PollingPath", "")
     if polling_path:
         # "/batch/Summary/<uuid>"
         parts = polling_path.rstrip("/").split("/")
         batch_id = parts[-1] if parts else None
-        return batch_id, True
+        return batch_id, True, correlation_id
 
-    return None, True  # submitted ok but no batch_id
+    return None, True, correlation_id  # submitted ok but no batch_id
 
 
 # ---------------------------------------------------------------------------
 # Operations-app API helpers
 # ---------------------------------------------------------------------------
 
-def _ops_get(url, tenant, timeout=15):
-    """GET from ops API with Platform-TenantId header. Returns parsed JSON or None."""
+_ops_auth_warned = set()
+
+
+def _ops_get(url, domain, tenant, timeout=15):
+    """GET from ops API with the tenant header and a bearer token. Returns parsed JSON or None."""
     try:
         resp = requests.get(
             url,
-            headers={"Platform-TenantId": tenant},
+            headers=ops_headers(domain, tenant),
             verify=False,
             timeout=timeout,
         )
         if resp.status_code == 200:
             return resp.json()
+        if resp.status_code in (401, 403) and tenant not in _ops_auth_warned:
+            _ops_auth_warned.add(tenant)
+            print(warn(f"operations API refused the token for tenant {tenant}: HTTP {resp.status_code}"),
+                  file=sys.stderr)
         return None
-    except Exception:
+    except Exception as e:
+        if isinstance(e, RuntimeError) and "operations API token" in str(e) and "token" not in _ops_auth_warned:
+            _ops_auth_warned.add("token")
+            print(warn(str(e)), file=sys.stderr)
         return None
 
 
@@ -200,13 +238,13 @@ def _resolve_ops_api_host(domain, tenant="greenbank"):
 def fetch_batch_summary(domain, batch_id, tenant):
     host = _resolve_ops_api_host(domain, tenant)
     url = f"https://{host}.{domain}/api/v1/batch/{batch_id}?command=aggregate"
-    return _ops_get(url, tenant)
+    return _ops_get(url, domain, tenant)
 
 
 def fetch_batch_transfers(domain, batch_id, tenant, page_size=20):
     host = _resolve_ops_api_host(domain, tenant)
     url = f"https://{host}.{domain}/api/v1/batch/detail?batchId={batch_id}&pageSize={page_size}"
-    data = _ops_get(url, tenant)
+    data = _ops_get(url, domain, tenant)
     if data and "content" in data:
         return data["content"]
     return []
@@ -216,12 +254,79 @@ def fetch_batch_transfers(domain, batch_id, tenant, page_size=20):
 # Polling
 # ---------------------------------------------------------------------------
 
+FAILED_BATCH_NOTE = "Failed Batch Request"   # the importer's note on a batch whose flow failed
+
+
+# where submit-batch.py points each batch's status push: the source-BB stand-in (GAZ-381)
+CALLBACK_URL = _submit.SOURCE_BB_CALLBACK_BASE + "/batches/{}/callback"
+
+
+def _in_cluster_http(method, url):
+    """(status, body) of an HTTP call made from bulk-processor's pod (the stand-in has no ingress), or (None, error)."""
+    try:
+        out = subprocess.run(
+            ["kubectl", "-n", "paymenthub", "exec", "deploy/paymenthub-ee-bulk-processor", "-c",
+             "paymenthub-ee-bulk-processor", "--", "curl", "-s", "-X", method, "-w", "\n%{http_code}", url],
+            capture_output=True, text=True, timeout=30)
+        if out.returncode != 0:
+            return None, out.stderr.strip()
+        body, _, status = out.stdout.rpartition("\n")
+        return int(status), body
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return None, str(e)
+
+
+def callback_receiver_present():
+    """Whether the source-BB stand-in is up to receive batch callbacks: it answers a PUT to the path with 405."""
+    status, _ = _in_cluster_http("PUT", CALLBACK_URL.format("probe"))
+    return status == 405
+
+
+def wait_for_callback(correlation_id, timeout=60, poll_interval=5):
+    """The batch's callback body as the stand-in received it, or None after the timeout (PHEE-545)."""
+    deadline = time.time() + timeout
+    while True:
+        status, body = _in_cluster_http("GET", CALLBACK_URL.format(correlation_id))
+        if status == 200:
+            return body
+        if time.time() >= deadline:
+            return None
+        time.sleep(poll_interval)
+
+
+def batch_flow_failed(summary):
+    """True if the batch's own flow failed (e.g. "Merge Failed"), whatever its transfers say."""
+    notes = (summary or {}).get("notes") or ""
+    return str(notes).startswith(FAILED_BATCH_NOTE)
+
+
+def batch_verdict(summary, callback=None):
+    """
+    "PASS", "FAIL" or "UNKNOWN" for a finished batch summary (PHEE-477).
+    UNKNOWN: no transfer failed, but some have an unknown outcome and need an operator.
+    A batch with both failed and UNKNOWN transfers is FAIL; both counts are printed.
+    A batch whose callback didn't reach the stand-in (PHEE-545) is FAIL.
+    """
+    s       = summary or {}
+    total   = s.get("total",      0)
+    succ    = s.get("successful", 0)
+    failed  = s.get("failed",     0)
+    ongoing = s.get("ongoing",    0)
+    unknown = s.get("unknown",    0) or 0
+    if batch_flow_failed(s) or failed > 0 or total == 0 or ongoing != 0 or callback == "missing":
+        return "FAIL"
+    if unknown > 0:
+        return "UNKNOWN"
+    return "PASS" if succ == total else "FAIL"
+
+
 def wait_for_batch(domain, batch_id, tenant, timeout=600, poll_interval=5, stall_timeout=120,
-                   on_progress=None):
+                   on_progress=None, namespaces=("paymenthub",), pod_baseline=None):
     """
     Poll until ongoing==0, hard timeout, or stall with cluster errors.
     on_progress(successful, total) called each poll when summary is available.
-    On stall: checks Zeebe incidents + K8s pod errors; resets timer if healthy.
+    On stall: checks Zeebe incidents, and pods in `namespaces` that are in an error state
+    or have restarted since `pod_baseline` was taken; resets the timer if all is healthy.
     """
     hard_deadline    = time.time() + timeout
     batch_start      = time.time()
@@ -258,7 +363,7 @@ def wait_for_batch(domain, batch_id, tenant, timeout=600, poll_interval=5, stall
 
         if stalled:
             incidents  = count_zeebe_incidents(domain)
-            error_pods = get_k8s_error_pods()
+            error_pods = get_k8s_error_pods(namespaces, pod_baseline)
 
             zeebe_ok = incidents is not None and incidents == 0
             k8s_ok   = error_pods is not None and len(error_pods) == 0
@@ -303,6 +408,7 @@ def print_batch_result(summary, elapsed):
     successful = summary.get("successful", 0)
     failed     = summary.get("failed",     0)
     ongoing    = summary.get("ongoing",    0)
+    unknown    = summary.get("unknown",    0) or 0
     status     = summary.get("status",     "?")
     pct_ok     = summary.get("successPercentage", "?")
     payer_fsp  = summary.get("payerFsp", "?")
@@ -313,16 +419,26 @@ def print_batch_result(summary, elapsed):
     print(f"  Successful       : {successful}  ({pct_ok}%)")
     print(f"  Failed           : {failed}")
     print(f"  Ongoing          : {ongoing}")
+    print(f"  Unknown          : {unknown}")
     print(f"  Payer FSP        : {payer_fsp}")
     if reg_inst and reg_inst != "null":
         print(f"  Registering Inst : {reg_inst}")
     print(f"  Elapsed          : {elapsed:.1f}s")
 
     all_done = (ongoing == 0)
-    if all_done and successful == total and failed == 0 and total > 0:
-        print(ok(f"  ALL {total} transactions PASSED"))
-    elif all_done and failed > 0:
+    if batch_flow_failed(summary):
+        print(fail(f"  Batch flow FAILED: {summary.get('notes')}"))
+    # "the switch said no" (failed, hold released) and "needs an operator" (unknown,
+    # hold kept) are reported apart, and both can apply to one batch
+    if all_done and failed > 0:
         print(fail(f"  {failed}/{total} transactions FAILED"))
+    if all_done and unknown > 0:
+        print(warn(f"  {unknown}/{total} transactions UNKNOWN — operator decision needed"))
+    problems = failed > 0 or unknown > 0 or batch_flow_failed(summary)
+    if all_done and not problems and successful == total and total > 0:
+        print(ok(f"  ALL {total} transactions PASSED"))
+    elif problems and all_done:
+        pass   # reported above
     elif all_done and total == 0:
         print(warn("  Batch total=0 — transfers may not have started yet (try --timeout 240)"))
         print(warn("  For GovStack: run generate-mifos-vnext-data.py --regenerate if identity mapper is empty"))
@@ -350,6 +466,8 @@ def print_transfers(transfers):
             print(f"{GREEN}{line}{RESET}")
         elif status == "FAILED":
             print(f"{RED}{line}{RESET}")
+        elif status in ("UNKNOWN", "EXCEPTION"):
+            print(f"{YELLOW}{line}{RESET}")
         else:
             print(line)
 
@@ -431,15 +549,21 @@ def main():
         description="Submit and verify bulk batch scenarios",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Scenarios (default: all 4):
+Scenarios (default: all 5):
   1. Mojaloop  / Non-GovStack  --tenant greenbank
   2. Closedloop / Non-GovStack  --tenant redbank
   3. Mojaloop  / GovStack       --tenant greenbank --govstack
   4. Closedloop / GovStack       --tenant redbank   --govstack
+  5. Programme / Closedloop at redbank
+                               --tenant greenbank --govstack --registering-institution greenbank
+                               --program SocialWelfare
 
 Prerequisites for GovStack scenarios:
   identity-account-mapper must be populated — run:
     generate-mifos-vnext-data.py --regenerate
+
+Exit status: 0 all scenarios passed; 1 a scenario failed, timed out or wasn't
+submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
         """,
     )
     parser.add_argument("-c", "--config", type=lambda p: Path(p).expanduser(), default=DEFAULT_CFG,
@@ -452,6 +576,8 @@ Prerequisites for GovStack scenarios:
                         help="Polling interval in seconds (default: 5)")
     parser.add_argument("--no-transfers", action="store_true",
                         help="Skip per-transfer detail output")
+    parser.add_argument("--no-callback-check", action="store_true",
+                        help="Don't check that each batch's callback reached the source-BB stand-in")
     parser.add_argument("--interactive", "-I", action="store_true",
                         help="Interactive mode — choose scenarios and options via prompts")
     args = parser.parse_args()
@@ -465,16 +591,17 @@ Prerequisites for GovStack scenarios:
 
     if not args.config.exists():
         print(fail(f"Config file not found: {args.config}"))
-        sys.exit(1)
+        sys.exit(2)
 
     for csv_path in (MOJALOOP_CSV, CLOSEDLOOP_CSV):
         if not csv_path.exists():
             print(fail(f"CSV not found: {csv_path}"))
             print("  Run generate-example-csv-files.py first.")
-            sys.exit(1)
+            sys.exit(2)
 
     cfg    = load_config(args.config)
     domain = get_gazelle_domain(cfg)
+    set_ops_config(cfg)
 
     data_ok, data_issues, data_hint = check_data_loaded(domain, config_path=args.config)
     if not data_ok:
@@ -482,7 +609,17 @@ Prerequisites for GovStack scenarios:
         for issue in data_issues:
             print(f"  • {issue}")
         print(data_hint)
-        sys.exit(1)
+        sys.exit(2)
+
+    # Namespaces the batch flows through. A restart in any of them while a batch is
+    # stalled (e.g. a Mojaloop vNext Beta1 service that crashed and came back) counts
+    # as a cluster error, so take a baseline of restart counts before submitting.
+    namespaces = tuple(dict.fromkeys(
+        cfg.get(section, key, fallback=default)
+        for section, key, default in (("paymenthub", "PH_NAMESPACE", "paymenthub"),
+                                      ("vnext", "VNEXT_NAMESPACE", "vnext"),
+                                      ("mifosx", "MIFOSX_NAMESPACE", "mifosx"))))
+    pod_baseline = get_pod_states(namespaces)
 
     print(bold(f"\nBULK BATCH VERIFICATION — {domain}"))
     print(f"Config: {args.config}  |  {len(args.scenarios)} scenario(s)\n")
@@ -495,7 +632,7 @@ Prerequisites for GovStack scenarios:
         t0 = time.time()
 
         try:
-            batch_id, ok_flag = submit_scenario(scenario, args.config)
+            batch_id, ok_flag, correlation_id = submit_scenario(scenario, args.config)
         except Exception as e:
             print(f"\r  {fail(f'Error: {e}')}")
             submissions.append({"scenario": scenario, "batch_id": None, "submitted": False})
@@ -513,6 +650,7 @@ Prerequisites for GovStack scenarios:
         submissions.append({
             "scenario": scenario,
             "batch_id": batch_id,
+            "correlation_id": correlation_id,
             "submitted": ok_flag and batch_id is not None,
         })
 
@@ -567,6 +705,7 @@ Prerequisites for GovStack scenarios:
             domain, bid, tenant,
             timeout=args.timeout, poll_interval=args.poll_interval,
             stall_timeout=stall, on_progress=_on_progress,
+            namespaces=namespaces, pod_baseline=pod_baseline,
         )
         return sub, summary, time.time() - t0
 
@@ -593,7 +732,8 @@ Prerequisites for GovStack scenarios:
             total    = s.get("total",      0)
             succ     = s.get("successful", 0)
             status   = s.get("status",     "?")
-            marker   = f"{GREEN}✓{RESET}" if succ == total and total > 0 else f"{RED}✗{RESET}"
+            verdict  = batch_verdict(s)
+            marker   = {"PASS": f"{GREEN}✓{RESET}", "UNKNOWN": f"{YELLOW}?{RESET}"}.get(verdict, f"{RED}✗{RESET}")
             _progress.pop(batch_id, None)
             _print_result(f"  {marker} {name:<38} {succ}/{total} ok  ({elapsed:.0f}s)  [{status}]")
             result_map[batch_id] = {"summary": summary, "elapsed": elapsed}
@@ -602,6 +742,11 @@ Prerequisites for GovStack scenarios:
     prog_t.join()
     with _print_lock:
         print("\r\033[2K", end="", flush=True)   # clear any leftover progress line
+
+    # Callbacks are checked only when the source-BB stand-in is deployed to receive them.
+    check_callbacks = not args.no_callback_check and callback_receiver_present()
+    if not args.no_callback_check and not check_callbacks:
+        print(warn("  The source-BB stand-in isn't answering, so batch callbacks can't be received: not checking them"))
 
     # Print full details in original submission order.
     results = []
@@ -628,17 +773,46 @@ Prerequisites for GovStack scenarios:
             transfers = fetch_batch_transfers(domain, batch_id, scenario["tenant"])
             print_transfers(transfers)
 
+        s_ = summary or {}
+        counted = sum((s_.get(k) or 0) for k in ("successful", "failed", "ongoing", "unknown"))
+        if summary and ((s_.get("unknown") or 0) > 0 or counted < (s_.get("total") or 0)):
+            # always list these: they need an operator decision (PHEE-477). Filtered here: the bff's
+            # ?status= filter only matches transfers stored under the parent batch id, and sub-batch
+            # transfers are stored under their sub-batch id
+            waiting = fetch_batch_transfers(domain, batch_id, scenario["tenant"], page_size=500)
+            unknown_t = [t for t in waiting if t.get("status") == "UNKNOWN"]
+            exception_t = [t for t in waiting if t.get("status") == "EXCEPTION"]
+            if unknown_t:
+                print(warn("\n  Transfers with an UNKNOWN outcome (payer's hold kept):"))
+                print_transfers(unknown_t)
+            if exception_t:
+                # not in the summary's counts: booking or releasing the payer's funds failed
+                print(warn(f"\n  {len(exception_t)} transaction(s) EXCEPTION — booking or releasing the funds failed, operator decision needed:"))
+                print_transfers(exception_t)
+
+        # the batch's callback (PHEE-545): checked only when the stand-in can receive it
+        callback = "skipped"
+        if check_callbacks and sub.get("correlation_id"):
+            body = wait_for_callback(sub["correlation_id"])
+            if body is None:
+                callback = "missing"
+                print(fail("  Callback: none reached the source-BB stand-in within 60s"))
+            else:
+                callback = "received"
+                print(ok(f"  Callback: received ({body[:120]})"))
+
         results.append({
             "name": scenario["name"],
             "submitted": True,
             "batch_id": batch_id,
             "summary": summary,
             "elapsed": elapsed,
+            "callback": callback,
         })
 
     print(bold("\nSUMMARY"))
-    print(f"  {'Scenario':<35} {'Total':>5} {'OK':>5} {'Fail':>5}  Result")
-    print(f"  {'─'*33:<35} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5}  {'─'*6}")
+    print(f"  {'Scenario':<35} {'Total':>5} {'OK':>5} {'Fail':>5} {'Unk':>5}  Result")
+    print(f"  {'─'*33:<35} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5}  {'─'*6}")
 
     all_passed = True
     for r in results:
@@ -647,21 +821,27 @@ Prerequisites for GovStack scenarios:
         if not r["submitted"] or s is None:
             verdict    = fail("NO DATA")
             all_passed = False
-            total_s = ok_s = fail_s = "—"
+            total_s = ok_s = fail_s = unk_s = "—"
         else:
             total_s = str(s.get("total",      0))
             ok_s    = str(s.get("successful", 0))
             fail_s  = str(s.get("failed",     0))
-            total   = s.get("total",      0)
-            succ    = s.get("successful", 0)
-            failed  = s.get("failed",     0)
-            ongoing = s.get("ongoing",    0)
-            passed  = (succ == total and failed == 0 and total > 0 and ongoing == 0)
-            verdict = ok("PASS") if passed else fail("FAIL")
-            if not passed:
+            unk_s   = str(s.get("unknown",    0) or 0)
+            v       = batch_verdict(s, r.get("callback"))
+            verdict = {"PASS": ok("PASS"), "UNKNOWN": warn("UNKNOWN — operator decision needed")}.get(v, fail("FAIL"))
+            if v != "PASS":
                 all_passed = False
 
-        print(f"  {r['name']:<35} {total_s:>5} {ok_s:>5} {fail_s:>5}  {verdict}")
+        print(f"  {r['name']:<35} {total_s:>5} {ok_s:>5} {fail_s:>5} {unk_s:>5}  {verdict}")
+
+    # Pods that restarted during the run don't fail it on their own (the batches are the
+    # verdict), but they explain stuck or slow batches, so name them.
+    restarted = get_k8s_error_pods(namespaces, pod_baseline) if pod_baseline is not None else None
+    if restarted:
+        print()
+        print(warn("  Pods that restarted or are failing since the run started:"))
+        for p in restarted:
+            print(warn(f"    {p}"))
 
     print()
     if all_passed:
@@ -669,6 +849,7 @@ Prerequisites for GovStack scenarios:
     else:
         print(fail(bold("  ONE OR MORE SCENARIOS FAILED — see details above")))
     print()
+    sys.exit(0 if all_passed else 1)
 
 
 if __name__ == "__main__":

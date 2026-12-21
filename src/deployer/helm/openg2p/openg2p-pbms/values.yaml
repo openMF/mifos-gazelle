@@ -63,6 +63,8 @@ pbms:
     # must be reinstalled on every pod start. mkdir runs first: ODOO_ADDONS_DIR puts
     # these paths on Odoo's addons_path, and a missing path 500s every /web asset
     # (blank, unstyled login page). No-op (`|| true`) when the repos aren't present yet.
+    # TEMPORARY: skip the yanked wkhtmltopdf until OpenG2P moves it to "bin". If the
+    # bulk install fails, packages are retried one by one. Log: /tmp/postStart-pip.log.
     lifecycleHooks:
       postStart:
         exec:
@@ -73,10 +75,16 @@ pbms:
               mkdir -p /bitnami/odoo/extraaddons/openg2p-registry
               /bitnami/odoo/extraaddons/openg2p-program;
               (unset SSL_CERT_FILE REQUESTS_CA_BUNDLE;
+              cat /bitnami/odoo/extraaddons/openg2p-registry/requirements.txt
+              /bitnami/odoo/extraaddons/openg2p-program/requirements.txt
+              | grep -vi "^[[:space:]]*wkhtmltopdf" > /tmp/openg2p-requirements.txt;
+              echo rstr >> /tmp/openg2p-requirements.txt;
               pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org
-              -r /bitnami/odoo/extraaddons/openg2p-registry/requirements.txt
-              -r /bitnami/odoo/extraaddons/openg2p-program/requirements.txt
-              rstr) > /tmp/postStart-pip.log 2>&1 || true
+              -r /tmp/openg2p-requirements.txt
+              || grep -v "^[[:space:]]*#" /tmp/openg2p-requirements.txt
+              | while read -r r; do [ -n "$r" ] && pip install
+              --trusted-host pypi.org --trusted-host files.pythonhosted.org "$r"; done
+              ) > /tmp/postStart-pip.log 2>&1 || true
 
     # Odoo is the heaviest PBMS pod (Python asset build spikes memory on boot).
     # Upstream reserves 2Gi/1cpu; request eased so it schedules alongside the
@@ -145,6 +153,17 @@ pbms:
   # 'odoo.minio.hostname' below stays set — the odoo subchart resolves it when
   # building S3_URL, so removing it would fall back to an upstream default.
   ############################################################
+        nodeSelector:
+          dedicated: openg2p
+      backup:
+        cronjob:
+          nodeSelector:
+            dedicated: openg2p
+      readReplicas:
+        nodeSelector:
+          dedicated: openg2p
+    nodeSelector:
+      dedicated: openg2p
   minio:
     enabled: false
 
@@ -153,6 +172,11 @@ pbms:
   # only) to bitnamilegacy/redis at the same tag: same image, published
   # multi-arch (amd64+arm64), so PBMS Redis runs on ARM.
   ############################################################
+    nodeSelector:
+      dedicated: openg2p
+    provisioning:
+      nodeSelector:
+        dedicated: openg2p
   redis:
     image:
       registry: docker.io
@@ -174,6 +198,12 @@ pbms:
   # postgres:16-alpine (ships pg_isready on PATH; runs fine as the pod's non-root
   # user). One swap fixes the ARM gap and the supply-chain/pinning concerns.
   # Applied identically to all three bg-task subcharts.
+    master:
+      nodeSelector:
+        dedicated: openg2p
+    replica:
+      nodeSelector:
+        dedicated: openg2p
   openg2p-pbms-bg-task-api:
     postgresCheckerInit:
       image:
@@ -187,6 +217,8 @@ pbms:
       limits:
         memory: 512Mi
 
+    nodeSelector:
+      dedicated: openg2p
   openg2p-pbms-bg-task-celery-beat-producers:
     postgresCheckerInit:
       image:
@@ -200,6 +232,8 @@ pbms:
       limits:
         memory: 768Mi
 
+    nodeSelector:
+      dedicated: openg2p
   openg2p-pbms-bg-task-celery-workers:
     postgresCheckerInit:
       image:
@@ -212,3 +246,25 @@ pbms:
         memory: 256Mi
       limits:
         memory: 768Mi
+    nodeSelector:
+      dedicated: openg2p
+  keymanager:
+    nodeSelector:
+      dedicated: openg2p
+    artifactory:
+      nodeSelector:
+        dedicated: openg2p
+    postgresql:
+      backup:
+        cronjob:
+          nodeSelector:
+            dedicated: openg2p
+      primary:
+        nodeSelector:
+          dedicated: openg2p
+      readReplicas:
+        nodeSelector:
+          dedicated: openg2p
+    softhsm:
+      nodeSelector:
+        dedicated: openg2p

@@ -113,6 +113,9 @@ load_config_from_file() {
     if [[ -n "$config_gazelle_version" ]]; then GAZELLE_VERSION="$config_gazelle_version"; fi
     local config_startup_timeout=$(crudini --get "$config_path" general startup_timeout 2>/dev/null)
     if [[ -n "$config_startup_timeout" ]]; then startup_timeout="$config_startup_timeout"; fi
+    # Login for the console ingresses (GAZ-387); a password is generated when none is set
+    console_username=$(crudini --get "$config_path" general console_username 2>/dev/null)
+    console_password=$(crudini --get "$config_path" general console_password 2>/dev/null)
 
     # Read [kubernetes] section
     local config_environment=$(crudini --get "$config_path" kubernetes environment 2>/dev/null)
@@ -152,6 +155,21 @@ load_config_from_file() {
     if [[ -n "$config_linux_os_list" ]]; then linux_os_list="$config_linux_os_list"; fi
     local config_ubuntu_ok_versions_list=$(crudini --get "$config_path" kubernetes ubuntu_ok_versions_list 2>/dev/null)
     if [[ -n "$config_ubuntu_ok_versions_list" ]]; then ubuntu_ok_versions_list="$config_ubuntu_ok_versions_list"; fi
+
+    local config_node_host=$(crudini --get "$config_path" multinode NODE_HOST 2>/dev/null)
+    if [[ -n "$config_node_host" ]]; then join_node_host="$config_node_host"; fi
+    local config_node_ssh_user=$(crudini --get "$config_path" multinode NODE_SSH_USER 2>/dev/null)
+    if [[ -n "$config_node_ssh_user" ]]; then
+        if [[ "$config_node_ssh_user" == '$USER' ]]; then
+            join_ssh_user="$(resolve_invoker_user)"
+        else
+            join_ssh_user="$config_node_ssh_user"
+        fi
+    fi
+    local config_node_identity_file=$(crudini --get "$config_path" multinode NODE_IDENTITY_FILE 2>/dev/null)
+    if [[ -n "$config_node_identity_file" ]]; then join_identity_file="$config_node_identity_file"; fi
+    local config_node_role=$(crudini --get "$config_path" multinode NODE_ROLE 2>/dev/null)
+    if [[ -n "$config_node_role" ]]; then join_role="$config_node_role"; fi
 
     # Read app enablement flags and construct the 'apps' variable
     local enabled_apps_list=""

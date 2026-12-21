@@ -9,7 +9,10 @@
 set -e
 
 # Configuration
-KIBANA_URL="${KIBANA_URL:-https://kibana.mifos.gazelle.localhost}"
+KIBANA_URL="${KIBANA_URL:-http://kibana.mifos.gazelle.test}"
+# Kibana sits behind NGINX basic auth (GAZ-387): the login is in the gazelle-console-auth secret
+KIBANA_USER="${KIBANA_USER:-$(kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.username}' 2>/dev/null | base64 -d)}"
+KIBANA_PASSWORD="${KIBANA_PASSWORD:-$(kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.password}' 2>/dev/null | base64 -d)}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Data directory with Kibana dashboards (relative to script location)
 DATA_DIR="$(cd "$SCRIPT_DIR/kibana-dashboards" && pwd)"
@@ -31,7 +34,7 @@ echo ""
 
 # Test Kibana connection
 echo -n "Testing Kibana connection... "
-if curl -k -s -o /dev/null -w "%{http_code}" "$KIBANA_URL/api/status" | grep -q "200"; then
+if curl -k -s -u "$KIBANA_USER:$KIBANA_PASSWORD" -o /dev/null -w "%{http_code}" "$KIBANA_URL/api/status" | grep -q "200"; then
     echo -e "${GREEN}✓ Connected${NC}"
 else
     echo -e "${RED}✗ Failed${NC}"
@@ -58,7 +61,7 @@ import_file() {
 
     echo -n "  Importing: $filename ... "
 
-    response=$(curl -k -s -w "\n%{http_code}" \
+    response=$(curl -k -s -u "$KIBANA_USER:$KIBANA_PASSWORD" -w "\n%{http_code}" \
         -X POST "$KIBANA_URL/api/saved_objects/_import?overwrite=true" \
         -H "kbn-xsrf: true" \
         -F "file=@$file")

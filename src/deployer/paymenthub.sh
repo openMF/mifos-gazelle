@@ -36,6 +36,10 @@ deploy_ph(){
   create_namespace "$PH_NAMESPACE"
   log_ok
 
+  log_step "Console credentials (basic auth)"
+  ensure_console_auth "$PH_NAMESPACE"
+  log_ok
+
   # Step 1 — infra services via Helm (Zeebe, operationsmysql, Redis, MinIO, Kafka)
   # Helm --wait already blocks until all chart pods are ready; no extra wait needed.
   deploy_ph_infra_helm
@@ -52,8 +56,12 @@ deploy_ph(){
     "sandbox-secret" \
     "ops.$GAZELLE_DOMAIN,ops-bk.$GAZELLE_DOMAIN,api.$GAZELLE_DOMAIN,*.$GAZELLE_DOMAIN,localhost,paymenthub-ee-connector-channel,paymenthub-ee-connector-channel.$PH_NAMESPACE.svc.cluster.local" || return 1
 
+  create_ams_fineract_secret || return 1
+
   # Step 3 — operator reconciles app component Deployments, Services, Ingresses
   deploy_ph_operator || { log_failed "PaymentHub operator deployment failed"; return 1; }
+
+  deploy_source_bb_stand_in || return 1
 
   # Step 4 — wait for all CRs to reach ready (operator has created K8s resources)
   wait_for_phee_crs_ready
@@ -136,6 +144,34 @@ cleanup_phee_cluster_rbac() {
   done <<< "$resources"
 }
 
+# Function: deploy_source_bb_stand_in
+# Description: Gazelle's source-BB stand-in (GAZ-381): receives batch status pushes
+#   (bulk-processor's X-CallbackURL callback) for the test scripts, in place of
+#   mock-payment-schema's receiver. A single Java file run on eclipse-temurin:21.
+deploy_source_bb_stand_in() {
+  local dir="$RUN_DIR/src/deployer/manifests/source-bb"
+  log_step "Deploying the source-BB stand-in"
+  kubectl create configmap gazelle-source-bb-code -n "$PH_NAMESPACE" --from-file="$dir/SourceBbStandIn.java" \
+    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+    && kubectl apply -n "$PH_NAMESPACE" -f "$dir/source-bb-stand-in.yaml" > /dev/null \
+    || { log_failed "deploying the source-BB stand-in"; return 1; }
+  log_ok
+}
+
+# Function: create_ams_fineract_secret
+# Description: The Fineract credentials connector-ams-mifosx uses for every tenant
+#   (GAZ-381: redbank posts to Fineract for on-us payments, so ams has to know all three
+#   tenants). Same defaults as mifosx.sh; FINERACT_USERNAME / FINERACT_PASSWORD override.
+create_ams_fineract_secret() {
+  log_step "Creating the connector-ams-mifosx Fineract secret"
+  kubectl create secret generic paymenthub-ee-connector-ams-mifosx-fineract -n "$PH_NAMESPACE" \
+    --from-literal=username="${FINERACT_USERNAME:-mifos}" \
+    --from-literal=password="${FINERACT_PASSWORD:-password}" \
+    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+    || { log_failed "kubectl apply secret paymenthub-ee-connector-ams-mifosx-fineract"; return 1; }
+  log_ok
+}
+
 #------------------------------------------------------------------------------
 # Function : deploy_ph_infra_helm
 # Description: Deploys PHEE infrastructure services (Zeebe, operationsmysql,
@@ -201,14 +237,37 @@ deploy_ph_operator() {
   # itself — see operator_deployment.yaml — same as every other component's
   # image lives in its own CR yaml, not in config.ini). To run from a local
   # build instead, use ./localdev.py --setup --component paymenthub-operator.
+  # On local clusters the operator honours spec.localDev, which localdev.py uses to
+  # run components from local builds (hostPath). Never on remote clusters.
+  local localdev_enabled=false
+  if [[ "$environment" == "local" || "$environment" == "mac" ]]; then
+    localdev_enabled=true
+  fi
+  # Components switched to local builds with localdev.py stay on them (GAZ-385): their saved overrides
+  # (config/cr/local/, gitignored) are merged in here and in generate_phee_crs, on local clusters only.
+  source "$RUN_DIR/src/utils/localdev/localdev-overrides.sh"
+  local use_overrides=false
+  localdev_overrides_active "$environment" && use_overrides=true
   log_step "Deploying PaymentHub operator"
-  kubectl apply -f "$deploy_dir/operator_deployment.yaml" -n "$PH_NAMESPACE" > /dev/null || { log_failed "Operator Deployment apply failed"; return 1; }
+  local op_rendered
+  op_rendered=$(mktemp /tmp/ph-operator.XXXXXX)
+  sed "s/value: \"false\" # localdev-opt-in/value: \"$localdev_enabled\"/" "$deploy_dir/operator_deployment.yaml" > "$op_rendered"
+  # the override's one-line notes are printed after the step's result, not inside its line
+  local localdev_notes
+  localdev_notes=$(mktemp /tmp/ph-localdev.XXXXXX)
+  if [[ "$use_overrides" == "true" ]]; then
+    localdev_apply_override "$op_rendered" > "${op_rendered}.out" 2> "$localdev_notes" && mv "${op_rendered}.out" "$op_rendered"
+  fi
+  kubectl apply -n "$PH_NAMESPACE" -f "$op_rendered" > /dev/null || { log_failed "Operator Deployment apply failed"; rm -f "$op_rendered" "$localdev_notes"; return 1; }
+  rm -f "$op_rendered"
 
   if ! kubectl rollout status deployment/paymenthub-ee-operator -n "$PH_NAMESPACE" --timeout=300s > /dev/null 2>&1; then
     log_failed "Operator pod did not start — check: kubectl logs deployment/paymenthub-ee-operator -n $PH_NAMESPACE"
+    rm -f "$localdev_notes"
     return 1
   fi
   log_ok
+  cat "$localdev_notes"
 
   # Apply CRs — the operator reconciles them once running.
   log_step "Applying PaymentHubDeployment CRs"
@@ -217,10 +276,12 @@ deploy_ph_operator() {
   mv "$cr_rendered" "${cr_rendered}.yaml"
   cr_rendered="${cr_rendered}.yaml"
   chmod 644 "$cr_rendered"
-  generate_phee_crs > "$cr_rendered"
-  kubectl apply -f "$cr_rendered" > /dev/null || { log_failed "CR apply failed"; rm -f "$cr_rendered"; return 1; }
+  generate_phee_crs "$use_overrides" > "$cr_rendered" 2> "$localdev_notes"
+  kubectl apply -f "$cr_rendered" > /dev/null || { log_failed "CR apply failed"; rm -f "$cr_rendered" "$localdev_notes"; return 1; }
   rm -f "$cr_rendered"
   log_ok
+  cat "$localdev_notes"
+  rm -f "$localdev_notes"
 }
 
 #------------------------------------------------------------------------------
@@ -229,9 +290,15 @@ deploy_ph_operator() {
 #              Gazelle domain substituted into all Ingress hostname fields
 #              (e.g. "channel.local" → "channel.mifos.gazelle.test").
 #              Reads the CR file and replaces .local hostnames with real domain.
+#              With "true" as $1, each CR that localdev.py saved an override for
+#              (config/cr/local/<name>.yaml, GAZ-385) gets it merged in, so that
+#              component deploys from its local build.
 #------------------------------------------------------------------------------
 generate_phee_crs() {
+  local use_overrides="${1:-false}"
   local cr_dir="$RUN_DIR/src/deployer/operators/paymenthub/config/cr"
+  local one
+  one=$(mktemp /tmp/ph-cr.XXXXXX)
   # Two substitutions per file:
   # 1. Replace "<prefix>.local" at end-of-line with "<prefix>.$GAZELLE_DOMAIN" for Ingress hosts.
   #    The $ anchor ensures cluster.local:9200 internal DNS refs are not touched.
@@ -240,8 +307,14 @@ generate_phee_crs() {
     echo "---"
     sed -e "s/\\.local$/.${GAZELLE_DOMAIN}/g" \
         -e "s/GAZELLE_DOMAIN/${GAZELLE_DOMAIN}/g" \
-        "$f"
+        "$f" > "$one"
+    if [[ "$use_overrides" == "true" ]]; then
+      localdev_apply_override "$one"
+    else
+      cat "$one"
+    fi
   done
+  rm -f "$one"
 }
 
 #------------------------------------------------------------------------------
@@ -289,14 +362,21 @@ wait_for_phee_crs_ready() {
 
 #------------------------------------------------------------------------------
 # Function : deploy_bpmns
-# Description: Deploys BPMN diagrams to Zeebe via the zeebe-ops ingress.
+# Description: Deploys BPMN diagrams to Zeebe through zeebe-ops, reached with
+#   kubectl port-forward: zeebe-ops has no ingress (GAZ-387), because anyone who
+#   reached it could deploy workflows and change running ones.
 #------------------------------------------------------------------------------
 deploy_bpmns() {
-  local host="https://zeebeops.$GAZELLE_DOMAIN/zeebe/upload"
   local bpmns_dir="$BASE_DIR/orchestration/feel"
   local failed=0
 
   log_step "Deploying BPMN diagrams"
+
+  if ! start_port_forward "$PH_NAMESPACE" paymenthub-ee-zeebe-ops 80; then
+    log_warn "Could not port-forward to zeebe-ops; BPMNs not deployed"
+    return 1
+  fi
+  local host="http://127.0.0.1:${PORT_FORWARD_PORT}/zeebe/upload"
 
   local files=()
   for f in "$bpmns_dir"/*.bpmn; do
@@ -329,6 +409,8 @@ deploy_bpmns() {
     fi
     sleep 1
   done
+
+  stop_port_forward
 
   if [ "$failed" -eq 0 ]; then
     log_ok

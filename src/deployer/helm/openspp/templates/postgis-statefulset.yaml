@@ -23,6 +23,16 @@ spec:
       nodeSelector:
         kubernetes.io/arch: {{ .Values.arch }}
       {{- end }}
+      # Stay off the node labelled dedicated=openg2p (Pi 2), so OpenG2P has room.
+      # A node with no "dedicated" label matches too, so single-node clusters are unaffected.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: dedicated
+                    operator: NotIn
+                    values: [openg2p]
       containers:
         - name: postgis
           image: "{{ .Values.postgis.image.repository }}:{{ .Values.postgis.image.tag }}"

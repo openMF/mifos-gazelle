@@ -10,16 +10,18 @@ spec:
   rbacEnabled: false
   secretEnabled: false
   configMapEnabled: false
-  ingressEnabled: true
+  # No ingress (GAZ-387, as GAZ-366 did for account-mapper): the AMS connector is called by Payment Hub in-cluster only, and has no authentication.
+  # Set true only on a private dev cluster.
+  ingressEnabled: false
   initContainerEnabled: true
   volMount:
     enabled: true
     name: ph-ee-config
   replicas: 1
   # Migrated to paymenthub-ee-connector-ams-mifosx (Java 21/Spring Boot 3.4).
-  # Main port unchanged (5000); the old 7070 "http" port no longer exists —
-  # confirmed via `docker inspect` (single EXPOSE 5000).
-  image: docker.io/openmf/paymenthub-ee-connector-ams-mifosx:dev-23f7f54
+  # The connector's API is on 5000 (the only port the image EXPOSEs). 7070 is its built-in Fineract stub
+  # (server.port, under /fineract), used only with ams.local.enabled=false; it isn't exposed.
+  image: docker.io/openmf/paymenthub-ee-connector-ams-mifosx:dev-bf91d06
   containerPort: 5000
   resources:
     limits:
@@ -85,5 +87,67 @@ spec:
       value: "http://fineract-server.mifosx.svc.cluster.local:8080"
     - name: ams_local_loan_host
       value: ""
+    # The Fineract tenants ams posts to. The jar's application-bb.yml lists greenbank and
+    # bluebank only; redbank posts on-us payments (GAZ-381), so all three are set here
+    # (a list comes whole from one source, so the two existing ones are repeated). The time
+    # zone is the tenant's in Fineract (config/mifos-tenant-config.csv): on-us transfers are
+    # dated in it.
+    - name: AMS_LOCAL_TENANTS_0_NAME
+      value: "greenbank"
+    - name: AMS_LOCAL_TENANTS_0_USER
+      valueFrom:
+        secretKeyRef:
+          name: paymenthub-ee-connector-ams-mifosx-fineract
+          key: username
+    - name: AMS_LOCAL_TENANTS_0_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: paymenthub-ee-connector-ams-mifosx-fineract
+          key: password
+    - name: AMS_LOCAL_TENANTS_0_AUTHTYPE
+      value: "basic"
+    - name: AMS_LOCAL_TENANTS_0_FSPID
+      value: "payerfsp"
+    - name: AMS_LOCAL_TENANTS_0_TIMEZONE
+      value: "Australia/Adelaide"
+    - name: AMS_LOCAL_TENANTS_1_NAME
+      value: "bluebank"
+    - name: AMS_LOCAL_TENANTS_1_USER
+      valueFrom:
+        secretKeyRef:
+          name: paymenthub-ee-connector-ams-mifosx-fineract
+          key: username
+    - name: AMS_LOCAL_TENANTS_1_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: paymenthub-ee-connector-ams-mifosx-fineract
+          key: password
+    - name: AMS_LOCAL_TENANTS_1_AUTHTYPE
+      value: "basic"
+    - name: AMS_LOCAL_TENANTS_1_FSPID
+      value: "payerfsp"
+    - name: AMS_LOCAL_TENANTS_1_TIMEZONE
+      value: "Australia/Adelaide"
+    - name: AMS_LOCAL_TENANTS_2_NAME
+      value: "redbank"
+    - name: AMS_LOCAL_TENANTS_2_USER
+      valueFrom:
+        secretKeyRef:
+          name: paymenthub-ee-connector-ams-mifosx-fineract
+          key: username
+    - name: AMS_LOCAL_TENANTS_2_PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: paymenthub-ee-connector-ams-mifosx-fineract
+          key: password
+    - name: AMS_LOCAL_TENANTS_2_AUTHTYPE
+      value: "basic"
+    - name: AMS_LOCAL_TENANTS_2_FSPID
+      value: "payerfsp"
+    - name: AMS_LOCAL_TENANTS_2_TIMEZONE
+      value: "Australia/Adelaide"
+    # redbank is the closed-loop bank: it pays only its own customers, never through the switch.
+    - name: AMS_LOCAL_TENANTS_2_CLOSEDLOOP
+      value: "true"
     - name: JAVA_TOOL_OPTIONS
       value: "-Xms128m -Xmx256m -XX:+UseSerialGC -XX:ReservedCodeCacheSize=64m -XX:MaxMetaspaceSize=128m"

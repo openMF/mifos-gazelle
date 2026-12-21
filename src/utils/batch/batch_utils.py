@@ -6,8 +6,12 @@ batch_utils.py — shared utilities for submit-batch.py and verify-batches.py
 import base64
 import configparser
 import csv as csv_module
+import json
+import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 try:
@@ -40,6 +44,74 @@ def get_gazelle_domain(cfg):
     except (configparser.NoSectionError, configparser.NoOptionError) as e:
         print(f"Config error: {e}", file=sys.stderr)
         sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Operations API (BFF) authentication
+# ---------------------------------------------------------------------------
+# The BFF (ops-bk.<domain>) runs with rest.authorization.enabled=true (GAZ-371), so
+# /api/v1/** needs a bearer token. The scripts get one from the same Keycloak realm
+# and public client the Ops UI logs in with (infra chart: realm "paymenthub", client
+# "opsapp", direct access grants on). One token covers every tenant listed in its
+# "tenants" claim. Credentials come from [paymenthub] OPS_USERNAME / OPS_PASSWORD
+# in config.ini; GAZELLE_OPS_USERNAME / GAZELLE_OPS_PASSWORD override them.
+
+OPS_KEYCLOAK_REALM = "paymenthub"
+OPS_KEYCLOAK_CLIENT_ID = "opsapp"
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent.parent.parent / "config" / "config.ini"
+
+_ops_config = None
+_ops_token = {"value": None, "expires_at": 0.0, "domain": None}
+_ops_token_lock = threading.Lock()
+
+
+def set_ops_config(cfg):
+    """Use this loaded config.ini for the operations API credentials."""
+    global _ops_config
+    _ops_config = cfg
+
+
+def get_ops_credentials(cfg=None):
+    """(username, password) for the operations API. Exits if none are configured."""
+    cfg = cfg or _ops_config
+    if cfg is None:
+        cfg = configparser.ConfigParser()
+        cfg.read(DEFAULT_CONFIG_PATH)
+    username = os.environ.get("GAZELLE_OPS_USERNAME") or cfg.get("paymenthub", "OPS_USERNAME", fallback=None)
+    password = os.environ.get("GAZELLE_OPS_PASSWORD") or cfg.get("paymenthub", "OPS_PASSWORD", fallback=None)
+    if not username or not password:
+        print("No operations API credentials: set OPS_USERNAME and OPS_PASSWORD in the [paymenthub] "
+              "section of config.ini, or GAZELLE_OPS_USERNAME / GAZELLE_OPS_PASSWORD", file=sys.stderr)
+        sys.exit(1)
+    return username, password
+
+
+def get_ops_token(domain, cfg=None):
+    """A Keycloak access token for the operations API, reused until shortly before it expires."""
+    with _ops_token_lock:
+        if (_ops_token["value"] and _ops_token["domain"] == domain
+                and time.time() < _ops_token["expires_at"] - 30):
+            return _ops_token["value"]
+        username, password = get_ops_credentials(cfg)
+        url = f"https://keycloak-ops.{domain}/realms/{OPS_KEYCLOAK_REALM}/protocol/openid-connect/token"
+        resp = requests.post(url, data={
+            "client_id": OPS_KEYCLOAK_CLIENT_ID,
+            "grant_type": "password",
+            "username": username,
+            "password": password,
+        }, verify=False, timeout=15)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Could not get an operations API token from {url}: "
+                               f"HTTP {resp.status_code} {resp.text[:200]}")
+        body = resp.json()
+        _ops_token.update(value=body["access_token"], domain=domain,
+                          expires_at=time.time() + int(body.get("expires_in", 60)))
+        return _ops_token["value"]
+
+
+def ops_headers(domain, tenant, cfg=None):
+    """Headers for an operations API call: the tenant and a bearer token."""
+    return {"Platform-TenantId": tenant, "Authorization": f"Bearer {get_ops_token(domain, cfg)}"}
 
 
 # ---------------------------------------------------------------------------
@@ -210,10 +282,24 @@ def detect_registering_institution(payee_identifiers, debug=False):
 # Data-loaded pre-flight check
 # ---------------------------------------------------------------------------
 
+def _load_programme_accounts():
+    """The programme's accounts per tenant, from data-loading/programme_accounts.py."""
+    import importlib.util
+    path = Path(__file__).resolve().parent.parent / "data-loading" / "programme_accounts.py"
+    spec = importlib.util.spec_from_file_location("programme_accounts", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.PROGRAMME_ACCOUNTS
+
+
+_PROGRAMME_ACCOUNTS = _load_programme_accounts()
+
+
 def check_data_loaded(domain, config_path=None, debug=False):
     """
     Verify that generate-mifos-vnext-data.py has been run by checking that
-    Fineract has at least one client in each tenant (greenbank, redbank, bluebank).
+    Fineract has at least one client in each tenant (greenbank, redbank, bluebank),
+    and the programme's account at each bank that holds one (programme_accounts.py).
 
     Returns:
         (ok: bool, issues: list[str], retry_hint: str)
@@ -241,8 +327,11 @@ def check_data_loaded(domain, config_path=None, debug=False):
             )
             if resp.status_code == 200:
                 total = resp.json().get("totalFilteredRecords", 0)
+                programme = _PROGRAMME_ACCOUNTS.get(tenant)
                 if total == 0:
                     issues.append(f"tenant '{tenant}': Fineract has no clients")
+                elif programme and programme not in {c.get("mobileNo") for c in resp.json().get("pageItems", [])}:
+                    issues.append(f"tenant '{tenant}': no programme account {programme} (GAZ-381)")
                 elif debug:
                     print(f"✓ Data check: tenant '{tenant}' has {total} client(s)", file=sys.stderr)
             else:
@@ -258,6 +347,27 @@ def check_data_loaded(domain, config_path=None, debug=False):
 # keep waiting for in-progress mojaloop batches)
 # ---------------------------------------------------------------------------
 
+def console_auth(namespace="infra"):
+    """
+    The login for the consoles behind NGINX basic auth (GAZ-387), from the
+    gazelle-console-auth secret, as a (user, password) tuple; None if it can't be read.
+    """
+    try:
+        values = []
+        for key in ("username", "password"):
+            out = subprocess.run(
+                ["kubectl", "get", "secret", "gazelle-console-auth", "-n", namespace,
+                 "-o", f"jsonpath={{.data.{key}}}"],
+                capture_output=True, text=True, timeout=10,
+            )
+            if out.returncode != 0 or not out.stdout:
+                return None
+            values.append(base64.b64decode(out.stdout).decode())
+        return tuple(values)
+    except Exception:
+        return None
+
+
 def count_zeebe_incidents(domain):
     """
     Count unresolved Zeebe incidents via Elasticsearch.
@@ -269,6 +379,7 @@ def count_zeebe_incidents(domain):
         resp = requests.post(
             f"http://elasticsearch.{domain}/zeebe-record_incident_*/_search",
             json={"size": 0, "query": {"term": {"value.state": "CREATED"}}},
+            auth=console_auth(),
             timeout=10,
         )
         if resp.status_code == 200:
@@ -278,28 +389,61 @@ def count_zeebe_incidents(domain):
         return None
 
 
-def get_k8s_error_pods(namespace="paymenthub"):
+_POD_ERROR_STATES = {"Error", "CrashLoopBackOff", "OOMKilled", "ImagePullBackOff", "ErrImagePull"}
+
+
+def get_pod_states(namespaces=("paymenthub",)):
     """
-    Return list of strings describing pods in error state in the given namespace.
-    Returns a list (possibly empty), or None if the check could not run.
-    Error states checked: CrashLoopBackOff, Error, OOMKilled, ImagePullBackOff, ErrImagePull.
+    Return {"<namespace>/<pod>": (restart_count, problem)} for every pod in the given
+    namespaces, or None if kubectl could not be run. restart_count is summed over the
+    pod's containers; problem is the waiting/terminated reason of a container in one of
+    _POD_ERROR_STATES, or "".
     """
-    error_states = {"Error", "CrashLoopBackOff", "OOMKilled", "ImagePullBackOff", "ErrImagePull"}
+    states = {}
     try:
-        result = subprocess.run(
-            ["kubectl", "get", "pods", "-n", namespace, "--no-headers"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if result.returncode != 0:
-            return None
-        error_pods = []
-        for line in result.stdout.split("\n"):
-            parts = line.split()
-            if len(parts) >= 3 and parts[2] in error_states:
-                error_pods.append(f"{parts[0]} ({parts[2]})")
-        return error_pods
+        for ns in namespaces:
+            result = subprocess.run(
+                ["kubectl", "get", "pods", "-n", ns, "-o", "json"],
+                capture_output=True, text=True, timeout=15,
+            )
+            if result.returncode != 0:
+                return None
+            for pod in json.loads(result.stdout).get("items", []):
+                restarts, problem = 0, ""
+                for cs in pod.get("status", {}).get("containerStatuses", []) or []:
+                    restarts += cs.get("restartCount", 0)
+                    state = cs.get("state", {})
+                    reason = (state.get("waiting") or state.get("terminated") or {}).get("reason", "")
+                    if reason in _POD_ERROR_STATES:
+                        problem = reason
+                states[f"{ns}/{pod['metadata']['name']}"] = (restarts, problem)
+        return states
     except Exception:
         return None
+
+
+def get_k8s_error_pods(namespaces=("paymenthub",), baseline=None):
+    """
+    Return a list of strings describing problem pods in the given namespaces, or None if
+    the check could not run. A pod is a problem if a container is in an error state
+    (CrashLoopBackOff, Error, OOMKilled, ImagePullBackOff, ErrImagePull), or, when
+    baseline (a get_pod_states() result taken earlier) is given, if its containers have
+    restarted since then. The restart check catches a service that crashed and is
+    Running again by the time anyone looks.
+    """
+    if isinstance(namespaces, str):
+        namespaces = (namespaces,)
+    states = get_pod_states(namespaces)
+    if states is None:
+        return None
+    problems = []
+    for pod, (restarts, problem) in sorted(states.items()):
+        before = baseline.get(pod, (0, ""))[0] if baseline is not None else restarts
+        if problem:
+            problems.append(f"{pod} ({problem})")
+        elif restarts > before:
+            problems.append(f"{pod} (restarted {restarts - before}x since the batch was submitted)")
+    return problems
 
 
 def check_identity_mapper(registering_institution, debug=False):

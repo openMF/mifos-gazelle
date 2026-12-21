@@ -22,7 +22,7 @@ spec:
   # despite docker inspect only showing one EXPOSE), and Camel/Undertow on
   # 5000 hosts the beneficiary CRUD rest() routes only. Verified end-to-end
   # live: POST /channel/transfer on 8443 returns 200 with a transactionId.
-  image: docker.io/openmf/paymenthub-ee-connector-channel:dev-5e61700
+  image: docker.io/openmf/paymenthub-ee-connector-channel:dev-a73bb9e
   containerPort: 8443
   resources:
     limits:
@@ -94,12 +94,19 @@ spec:
   environment:
     - name: SPRING_PROFILES_ACTIVE
       value: "bb,tenants"
+    # Which payer flow each tenant runs (GAZ-381). It replaces the tenants profile's list
+    # whole (a list binds from one source). greenbank and redbank use PayerFundTransfer,
+    # which pays a payee at the payer's own bank on-us first. No tenant pays through the
+    # mock scheme any more; the transaction-request flows still use it.
+    - name: SPRING_APPLICATION_JSON
+      value: '{"bpmns":{"tenants":[{"id":"greenbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}","outbound-transfer-request":"minimal_mock_transfer_request-{dfspid}"}},{"id":"bluebank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}"}},{"id":"redbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}","outbound-transfer-request":"minimal_mock_transfer_request-{dfspid}"}}]}}'
     - name: ZEEBE_BROKER_CONTACTPOINT
       value: "paymenthub-infra-zeebe-gateway:26500"
     - name: DFSPIDS
       value: "greenbank,redbank,bluebank"
-    - name: TRANSACTIONIDLENGTH
-      value: "20"
+    # TRANSACTIONIDLENGTH is left unset: request-to-pay IDs stay UUIDs, as FSPIOP requires for a transaction
+    # request ID. "20" came over from the old Helm values (likely for M-PESA's ID limit), which Gazelle doesn't
+    # run (GAZ-385).
     - name: MPESA_NOTIFICATION_SUCCESS_ENABLED
       value: "false"
     - name: MPESA_NOTIFICATION_FAILURE_ENABLED
@@ -123,10 +130,6 @@ spec:
     - name: CHANNEL_TENANTSECONDARY_CLIENTSECRET
       value: "password"
     - name: CHANNEL_TENANTSECONDARY_TENANT
-      value: "bluebank"
-    - name: AMS
-      value: ""
-    - name: gsma_payee_tenant
       value: "bluebank"
     - name: redis_idempotency_enabled
       value: "true"

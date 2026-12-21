@@ -13,7 +13,7 @@ spec:
   # absorbs the old message-gateway image into the same process (port 9191 =
   # gateway API, port 5000 = Camel notification routes; both confirmed via
   # `docker inspect`). 
-  image: docker.io/openmf/paymenthub-ee-notifications:dev-f64d57c
+  image: docker.io/openmf/paymenthub-ee-notifications:dev-517a570
   containerPort: 5000
   resources:
     limits:
@@ -50,8 +50,6 @@ spec:
       value: "message-gateway"
     - name: HOSTCONFIG_PORT
       value: "80"
-    - name: NOTIFICATION_LOCAL_HOST
-      value: "connector-notifications"
     # New image requires a datasource at startup (Flyway) that the old image
     # never needed — confirmed live via CrashLoopBackOff on a hardcoded
     # default host "operations-mysql" (doesn't exist; real Service is
@@ -63,10 +61,6 @@ spec:
       value: "mifos"
     - name: MYSQL_PASSWORD
       value: "password"
-    - name: NOTIFICATION_SUCCESS_ENABLED
-      value: "false"
-    - name: NOTIFICATION_FAILURE_ENABLED
-      value: "false"
     - name: LOGGING_LEVEL_ROOT
       value: "INFO"
     - name: JAVA_TOOL_OPTIONS
