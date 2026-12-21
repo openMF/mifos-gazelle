@@ -400,10 +400,13 @@ score from the registry is what that step receives. Its Fineract tenant is fixed
 farmers already hold the account that received the subsidy, so the loan lands in that same account
 and the statement shows the two side by side.
 
-Two things about the workflow rail worth knowing before choosing it. It needs `workflow.<domain>` to
-resolve. That name is written by `setup-env.sh` and never by `run.sh`, so a machine prepared before
-the engine had an ingress keeps an older list and cannot reach the rail even though the engine is
-Ready. Add the line to `/etc/hosts`, or point the rail elsewhere with `WORKFLOW_URL`. And the engine
+Two things about the workflow rail worth knowing before choosing it. It reaches the engine at
+`workflow.<domain>`, which is a debug ingress, off by default (GAZ-271). So on a default deploy
+`auto` takes the direct rail, and `workflow` stops. To use the workflow rail, either turn the
+debug ingresses on (`debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, then
+`sudo ./setup-env.sh` and a redeploy), or port-forward the engine
+(`kubectl -n mifosx port-forward svc/mifos-workflow 8081:8081`) and set
+`WORKFLOW_URL=http://localhost:8081`. And the engine
 does not pass a linked savings account through to Fineract, so on that rail the loan is paid out with
 no destination account and the farmer's savings balance does not move.
 
