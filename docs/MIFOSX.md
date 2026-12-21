@@ -314,7 +314,7 @@ No real SMS or email provider credentials are configured in Gazelle, so nothing 
 
 ### Loan Assessment Module
 
-A reactive loan risk assessment service. It consumes Fineract's external events from Kafka, scores loan applications, and writes results to its own database. Built on Spring WebFlux with R2DBC rather than blocking JDBC. Source: [openMF/reactive-loan-module](https://github.com/openMF/reactive-loan-module).
+A reactive loan risk assessment service. It consumes Fineract's external events from Kafka, scores loan applications, and writes results to its own database. Built on Spring WebFlux with R2DBC rather than blocking JDBC. Source: [openMF/mifos-x-reactive-loan-module](https://github.com/openMF/mifos-x-reactive-loan-module).
 
 This module is the only one that needs Fineract itself reconfigured. Fineract publishes external events to Kafka (`FINERACT_EXTERNAL_EVENTS_ENABLED`, `FINERACT_EXTERNAL_EVENTS_KAFKA_ENABLED`), and an `enable-loan-events` initContainer on `fineract-server` switches on the six event types this module listens for — `LoanCreatedBusinessEvent`, `LoanApplicationModifiedBusinessEvent`, `LoanRejectedBusinessEvent`, `LoanWithdrawnByApplicantBusinessEvent`, `DocumentCreatedBusinessEvent` and `DocumentDeletedBusinessEvent` — **on the `default` tenant only**. Adding an event type or another tenant means editing that initContainer, not the loan module.
 
@@ -411,7 +411,8 @@ Build and publish with [`src/utils/build-and-import-image.sh`](BUILDING-IMAGES.m
 
 ```bash
 # Workflow Engine — multi-architecture, pushed to the registry
-git clone https://github.com/openMF/mifos-workflow.git
+# (main: dev's build moved to Mifos's build conventions and no longer has a Dockerfile)
+git clone -b main https://github.com/openMF/mifos-workflow.git
 src/utils/build-and-import-image.sh \
     -n <namespace>/mifos-workflow -t <tag> \
     -c mifos-workflow -f mifos-workflow/Dockerfile \
@@ -425,10 +426,10 @@ src/utils/build-and-import-image.sh \
     --platform linux/amd64,linux/arm64 --push
 
 # Loan Assessment — multi-architecture, pushed to the registry
-git clone https://github.com/openMF/reactive-loan-module.git
+git clone https://github.com/openMF/mifos-x-reactive-loan-module.git
 src/utils/build-and-import-image.sh \
     -n <namespace>/mifos-x-reactive-loan-module -t <tag> \
-    -c reactive-loan-module -f reactive-loan-module/Dockerfile \
+    -c mifos-x-reactive-loan-module -f mifos-x-reactive-loan-module/Dockerfile \
     --platform linux/amd64,linux/arm64 --push
 ```
 

@@ -46,6 +46,8 @@ Scenarios:
 | 4 | Closedloop / GovStack (on-us) | redbank | yes |
 | 5 | Programme / Closedloop at redbank: greenbank's SocialWelfare programme pays redbank's customers; the rows are handed to redbank and paid there, on-us, from the programme's account at redbank | greenbank | yes |
 
+Before the GovStack scenarios it reads account-mapper's data back (GAZ-380): every beneficiary of the registering institutions used must have a two-digit payment modality (`00`-`04`), a financial address and a Gazelle bank, and the CSV's payees must be registered. If not, it stops with exit status 2 and says what's wrong (for example, a one-digit modality means account-mapper needs PHEE-474; a missing payee means re-running `generate-mifos-vnext-data.py`). `--no-data-check` skips it.
+
 `verify-govstack-rejections.py` checks the GovStack failure path: a payee the account mapper doesn't know is left out, counted as failed, and reported to the source. See [ON-US.md](ON-US.md).
 
 ### `src/utils/batch/list-tenants.py`
@@ -88,6 +90,31 @@ Pass `--govstack` to `submit-batch.py` to send the `X-Registering-Institution-ID
 Prerequisites: identity-account-mapper must be populated (run `register-beneficiaries.py` or `generate-mifos-vnext-data.py --regenerate`).
 
 See [GOVSTACK.md](GOVSTACK.md) for the full architecture.
+
+### The e2e `@gov` suite: `src/utils/test-scripts/run-e2e-suite.sh`
+Runs the `paymenthub-ee-e2e-tests` Cucumber suite (GovStack API conformance) against this cluster. The suite needs Payment Hub's in-cluster services and receives their callbacks on its own WireMock, so the script runs it in a pod (`gazelle-e2e-runner`) with a Service in front of it, passes Gazelle's addresses and tenants, copies the reports to `/tmp/gazelle-e2e-<date>-<time>`, and removes the pod.
+
+```bash
+src/utils/test-scripts/run-e2e-suite.sh                          # '@gov and not @ext', openMF dev
+src/utils/test-scripts/run-e2e-suite.sh -s ~/paymenthub-ee-e2e-tests -n 'PV-00'   # a local clone, two scenarios
+```
+
+The split: the e2e suite checks the GovStack APIs scenario by scenario; Gazelle's scripts check that the deployment works end to end and that the data Gazelle loads is right.
+
+The suite was written against mock-payment-schema, which authorizes every batch and pays every payee. On Gazelle the payer's bank authorizes batches against a real balance, so the script tells the suite to send its batch files with greenbank's payer and fresh request IDs, and vouchers worth 10 USD (`BATCH_PAYER_IDENTIFIER`, `BATCH_FRESH_REQUEST_IDS`, `VOUCHER_CURRENCY`, `VOUCHER_AMOUNT`; suites from before these settings ignore them).
+
+**What to expect** (2026-12-19, e2e-tests `local/trunk`): 80 of the 110 `@gov and not @ext` scenarios pass. The other 30 fail for known reasons:
+
+| Scenarios | Why they fail on Gazelle |
+|---|---|
+| Bill pay: BI, BP, RTP, BS (14) | Bill pay isn't on Gazelle yet (Payment Hub 2.1.0) |
+| PPV-003 | GSMA isn't on Gazelle yet (Payment Hub 2.2.0) |
+| TS-001, TS-002 | connector-channel's transaction-state call gets 401 from the bff (PHEE-557) |
+| JWS-002 | Batch responses are signed only with JWS on; Gazelle runs with it off (security, Payment Hub 2.3.0) |
+| APT-001 | Checks mock-payment-schema's health; Gazelle doesn't deploy the mock |
+| PPV-02 (2), PPV-04 | The suite registers payees with no account and expects them back from the lookup; Gazelle checks each payee's account, so they're left out |
+| BD-003, BD-007, BD-011, BD-013, BD-015, BD-019, MFT-002 | They expect every payment to complete within 25 seconds; the demo payees don't exist on Gazelle, so the payments fail (or are still running) |
+| BD-012 | bulk-processor doesn't process a `RAW` (JSON) batch yet: it answers `queued` and starts nothing. Only CSV batches run |
 
 ---
 
