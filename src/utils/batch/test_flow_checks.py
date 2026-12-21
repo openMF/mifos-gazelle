@@ -10,6 +10,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import subprocess  # noqa: E402
 
+import flow_checks as fc  # noqa: E402
 from flow_checks import ALL, BY_KEY, CHECKS, argv_for, check_items, lines_of, spawn, stop  # noqa: E402
 
 
@@ -82,6 +83,23 @@ class ProcessTest(unittest.TestCase):
         proc.wait(timeout=10)
         alive = subprocess.run(["kill", "-0", str(child)], capture_output=True).returncode == 0
         self.assertFalse(alive, "the script's child survived stop()")
+
+
+
+class InstalledTest(unittest.TestCase):
+    """A check whose script isn't in this Gazelle (it comes with a later change) is skipped, not failed."""
+
+    def test_every_shipped_check_names_a_script(self):
+        for c in fc.CHECKS:
+            self.assertTrue(c.argv[1].endswith((".py", ".sh")), c.key)
+
+    def test_a_missing_script_is_not_installed(self):
+        c = fc.Check("x", "X", "proves", [fc.PYTHON, os.path.join(fc.UTILS, "batch", "no-such-check.py")], 1)
+        self.assertFalse(fc.installed(c))
+
+    def test_this_runner_is_installed(self):
+        c = fc.Check("x", "X", "proves", [fc.PYTHON, os.path.join(fc.UTILS, "batch", "verify-payment-flows.py")], 1)
+        self.assertTrue(fc.installed(c))
 
 
 if __name__ == "__main__":

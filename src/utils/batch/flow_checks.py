@@ -122,6 +122,12 @@ ACTIONS = [
 ALL = {c.key: c for c in CHECKS + ACTIONS}
 
 
+def installed(check):
+    """Whether the check's script is in this Gazelle: some come with other changes (vouchers, batch authorization),
+    so a Gazelle without them skips those checks rather than failing them."""
+    return len(check.argv) > 1 and os.path.isfile(check.argv[1])
+
+
 def argv_for(check, values=None):
     """The check's command line, with any console-set options. A value outside its choices or pattern is refused,
     so nothing a browser sends reaches a command line unchecked."""

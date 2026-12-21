@@ -188,7 +188,8 @@ function form(item) {
   }).join("");
   return `<div class="item" data-key="${esc(item.key)}"><div class="head"><b>${esc(item.title)}</b>
     <span class="pill">~${item.minutes} min</span><span class="pill" data-last></span>
-    <button class="go" data-run="${esc(item.key)}">Run</button></div><p>${esc(item.proves)}</p>${fields}</div>`;
+    <button class="go" data-run="${esc(item.key)}" ${item.installed === false ? "disabled" : ""}>Run</button></div>
+    <p>${esc(item.proves)}</p>${item.installed === false ? `<p class="muted">Not in this Gazelle: its script comes with a later change.</p>` : fields}</div>`;
 }
 function values(key) {
   const v = {};

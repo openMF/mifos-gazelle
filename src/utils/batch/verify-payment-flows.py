@@ -27,7 +27,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from flow_checks import CHECKS, BY_KEY, argv_for, check_items, lines_of, plain, spawn, stop  # noqa: E402
+from flow_checks import BY_KEY, CHECKS, UTILS, argv_for, check_items, installed, lines_of, plain, spawn, stop  # noqa: E402
 
 GREEN, RED, YELLOW, BOLD, RESET = "\033[32m", "\033[31m", "\033[33m", "\033[1m", "\033[0m"
 
@@ -127,6 +127,12 @@ def main():
         if gate_failed and not args.keep_going:
             results.append({"check": c, "code": None, "secs": 0, "lines": [], "why": "the endpoint check failed"})
             continue
+        if not installed(c):
+            print(f"\n{BOLD}[{i}/{len(chosen)}] {c.title}{RESET}: {YELLOW}skipped{RESET}, not in this Gazelle "
+                  f"({os.path.relpath(c.argv[1], UTILS)} is missing)")
+            results.append({"check": c, "code": None, "secs": 0, "lines": [], "not_installed": True,
+                            "why": f"not in this Gazelle: {os.path.relpath(c.argv[1], UTILS)} is missing"})
+            continue
         print(f"\n{BOLD}[{i}/{len(chosen)}] {c.title}{RESET}\n    {c.proves}")
         log = os.path.join(out, f"{i:02d}-{c.key}.log")
         code, secs, lines = run(c, log)
@@ -143,7 +149,8 @@ def main():
     print(f"Report: {out}/REPORT.md")
     if gate_failed:
         return 2
-    return 0 if all(r["code"] == 0 for r in results) else 1
+    # a check this Gazelle doesn't have is skipped, not failed
+    return 0 if all(r["code"] == 0 or r.get("not_installed") for r in results) else 1
 
 
 if __name__ == "__main__":

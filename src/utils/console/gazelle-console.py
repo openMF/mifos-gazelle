@@ -39,7 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UTILS = os.path.dirname(HERE)
 ROOT = os.path.dirname(os.path.dirname(UTILS))
 sys.path.insert(0, os.path.join(UTILS, "batch"))
-from flow_checks import ACTIONS, ALL, CHECKS, PYTHON, argv_for, check_items, lines_of, plain, spawn, stop  # noqa: E402
+from flow_checks import ACTIONS, ALL, CHECKS, PYTHON, argv_for, check_items, installed, lines_of, plain, spawn, stop  # noqa: E402
 
 # The user's own directory, not a shared one in /tmp that another user could create first or fill with symlinks
 LOG_DIR = os.path.join(os.path.expanduser("~"), ".cache", "gazelle-console")
@@ -256,6 +256,8 @@ def start(key, values):
         item = RUN_ALL
     elif key in ALL:
         item = ALL[key]
+        if not installed(item):
+            raise ValueError(f"{item.title} isn't in this Gazelle: its script is missing")
         argv = argv_for(item, values)
     else:
         raise ValueError(f"no such action: {key}")
@@ -275,7 +277,7 @@ def start(key, values):
 def catalogue():
     def one(c):
         return {"key": c.key, "title": c.title, "proves": c.proves, "minutes": c.minutes, "group": c.group,
-                "optional": c.optional, "params": c.params}
+                "optional": c.optional, "params": c.params, "installed": installed(c)}
     return {"checks": [one(c) for c in CHECKS], "actions": [one(c) for c in ACTIONS], "domain": domain()}
 
 
