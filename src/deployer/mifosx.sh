@@ -80,6 +80,8 @@ deploy_mifosx_from_yaml() {
     log_ok
 
     log_step "Copying MifosX manifests to working directory"
+    # start from an empty copy: cp -r keeps files removed from the repo, and they would be applied (GAZ-271)
+    rm -rf "${DEPLOY_WORK_DIR:?}/mifosx"
     mkdir -p "$DEPLOY_WORK_DIR/mifosx"
     cp -r "$BASE_DIR/src/deployer/manifests/mifosx/." "$DEPLOY_WORK_DIR/mifosx/"
     log_ok
