@@ -406,7 +406,7 @@ Mifos Gazelle deploys four default tenants: `default`, `greenbank`, `bluebank` a
 - Postman collections not yet fully adapted to Gazelle environment
 - Some issues on older Intel/Opteron hardware with nginx, MongoDB, and ElasticSearch
 - **Security:** the deployment is not hardened — use for dev/test/demo only
-- **MifosX Web-app**  requires to be called in https:// in chrome firefox or safari otherwise login will not work and username/password issue will be highlighted [issue](https://mifosforge.jira.com/browse/GAZ-260).  The first time you go to the https://mifos.mifos.gazelle.test you will get a security warning you will need to accept the risk. Then when you try to login it will be accepted. [workaround instructions](./mifosx_workaround/web-app_workaround.md)
+- **MifosX Web-app login needs a one-time certificate acceptance** ([GAZ-260](https://mifosforge.jira.com/browse/GAZ-260)). The web-app always calls Fineract at `https://mifos.mifos.gazelle.test`, whether the page itself is opened over http or https, and the ingress serves NGINX's self-signed certificate. Until the browser has accepted that certificate it drops those calls, and the web-app reports a wrong username or password. Open `https://mifos.mifos.gazelle.test` once, accept the security warning, then log in with mifos/password. Steps and videos for Safari, Chrome and Firefox: [workaround instructions](./mifosx_workaround/web-app_workaround.md).
 - MifosX Web-app Edge and other browsers have not been tested.
 
 ---
@@ -501,6 +501,6 @@ This reruns only the data generation and loading step — it does not redeploy a
 
 ### MifosX Login issue
 
-If you experience login issues for MifosX UI please refer to these [workaround instructions](./mifosx_workaround/web-app_workaround.md)
+If the MifosX web-app says the username or password is wrong although mifos/password is correct, the browser hasn't yet accepted Gazelle's self-signed certificate (see [Known Issues](#known-issues)). Open `https://mifos.mifos.gazelle.test`, accept the warning, and log in again. Browser-by-browser steps: [workaround instructions](./mifosx_workaround/web-app_workaround.md).
 
 
