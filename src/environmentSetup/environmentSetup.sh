@@ -201,6 +201,9 @@ add_hosts() {
         # Append a fresh, clearly-marked block.  Nothing else in /etc/hosts
         # is read or modified.  One hostname per line avoids the ~1024-char
         # per-line limit on macOS which silently drops entries beyond that point.
+        # Drop blank lines at the end of the file first, then separate the block from the
+        # line above it with exactly one blank line, so repeated runs do not add blank lines.
+        perl -0pi -e 's/\n\s*\z/\n/' /etc/hosts
         {
             printf '\n%s\n' "$GAZELLE_HOSTS_BEGIN"
             for _host in "${ALL_GAZELLE_HOSTS[@]}"; do

@@ -187,15 +187,22 @@ create_ams_fineract_secret() {
 deploy_ph_infra_helm() {
   local pheeInfraChartPath="$RUN_DIR/src/deployer/helm/paymenthub-infra"
 
-  log_step "Updating FQDNs in Helm override values"
-  apply_domain_to_file "$PH_VALUES_FILE" "$GAZELLE_DOMAIN"
-  log_ok
+  # The domain goes into a copy in the work dir, so a deploy leaves config/ph_values.yaml unchanged.
+  local ph_values=""
+  if [ -n "$PH_VALUES_FILE" ]; then
+    log_step "Updating FQDNs in Helm override values"
+    mkdir -p "$DEPLOY_WORK_DIR"
+    ph_values="$DEPLOY_WORK_DIR/ph_values.yaml"
+    cp "$PH_VALUES_FILE" "$ph_values"
+    apply_domain_to_file "$ph_values" "$GAZELLE_DOMAIN"
+    log_ok
+  fi
 
   ensure_helm_dependencies "$pheeInfraChartPath"
 
   local helm_cmd=(helm upgrade --install "$PH_INFRA_RELEASE_NAME" "$pheeInfraChartPath" -n "$PH_NAMESPACE" --wait --timeout 1200s)
-  if [ -n "$PH_VALUES_FILE" ]; then
-    helm_cmd+=(-f "$PH_VALUES_FILE")
+  if [ -n "$ph_values" ]; then
+    helm_cmd+=(-f "$ph_values")
   fi
 
   log_step "Helm install ($PH_INFRA_RELEASE_NAME)"

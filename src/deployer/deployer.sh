@@ -55,19 +55,20 @@ delete_resources_in_namespace_matching_pattern() {
 
 #------------------------------------------------------------
 # Description : Deploys a Helm chart from a local dir to a K8s NS.
-# Usage : deploy_helm_chart_from_dir <dir> <ns> <release> [values_file]
-# Example: deploy_helm_chart_from_dir ./chart infra infra-rls values.yaml
+# Usage : deploy_helm_chart_from_dir <dir> <ns> <release> [values_file...]
+#         Values files are passed to helm in order; a later one wins.
+# Example: deploy_helm_chart_from_dir ./chart infra infra-rls values.yaml overrides.yaml
 #------------------------------------------------------------
 deploy_helm_chart_from_dir() {
-  if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
-    echo "Usage: deploy_helm_chart_from_dir <chart_dir> <namespace> <release_name> [values_file]"
+  if [ "$#" -lt 3 ]; then
+    echo "Usage: deploy_helm_chart_from_dir <chart_dir> <namespace> <release_name> [values_file...]"
     return 1
   fi
 
   local chart_dir="$1"
   local namespace="$2"
   local release_name="$3"
-  local values_file="$4"
+  shift 3
 
   if [ ! -d "$chart_dir" ]; then
     log_error "Chart directory '$chart_dir' does not exist."
@@ -77,9 +78,10 @@ deploy_helm_chart_from_dir() {
   # Build helm command — upgrade --install is idempotent: works whether the
   # release exists or not, avoiding "already exists" failures on re-runs.
   local helm_cmd=(helm upgrade --install --wait --timeout "${startup_timeout}s" "$release_name" "$chart_dir" -n "$namespace")
-  if [ -n "$values_file" ]; then
-      helm_cmd+=(-f "$values_file")
-  fi
+  local values_file
+  for values_file in "$@"; do
+      [ -n "$values_file" ] && helm_cmd+=(-f "$values_file")
+  done
 
   # Run helm and capture the exit code WITHOUT calling exit here.
   # deploy_infrastructure wraps this call with >/dev/null 2>&1 in non-debug
@@ -175,8 +177,13 @@ deploy_infrastructure() {
   check_command_execution $? "ensure_console_auth $INFRA_NAMESPACE"
   log_ok
 
+  # The domain goes into a copy of the chart's values in the work dir, passed to helm as a
+  # values file, so a deploy leaves the committed values.yaml unchanged.
   log_step "Updating FQDNs"
-  apply_domain_to_file "$INFRA_CHART_DIR/values.yaml" "$GAZELLE_DOMAIN"
+  mkdir -p "$DEPLOY_WORK_DIR"
+  local infra_values="$DEPLOY_WORK_DIR/infra-values.yaml"
+  cp "$INFRA_CHART_DIR/values.yaml" "$infra_values"
+  apply_domain_to_file "$infra_values" "$GAZELLE_DOMAIN"
   log_ok
 
   ensure_helm_dependencies "$INFRA_CHART_DIR"
@@ -185,16 +192,15 @@ deploy_infrastructure() {
   # importers reach Elasticsearch inside the cluster, so it is published only when
   # debug_ingresses is on. Elasticsearch itself is always deployed.
   local infra_overrides="$DEPLOY_WORK_DIR/infra-overrides.yaml"
-  mkdir -p "$DEPLOY_WORK_DIR"
   local es_ingress=false
   if debug_ingresses_on; then es_ingress=true; fi
   printf 'elasticsearch:\n  ingress:\n    enabled: %s\n' "$es_ingress" > "$infra_overrides"
 
   log_step "Helm chart (infra)"
   if [ "$debug" = true ]; then
-    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME" "$infra_overrides"
+    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME" "$infra_values" "$infra_overrides"
   else
-    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME" "$infra_overrides" >> /dev/null 2>&1
+    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME" "$infra_values" "$infra_overrides" >> /dev/null 2>&1
   fi
   check_command_execution $? "deploy_helm_chart_from_dir infra"
   log_ok
