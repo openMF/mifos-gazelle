@@ -52,6 +52,18 @@ kafka:
       - name: zeebe-export
         partitions: 1
         replicationFactor: 1
+      # importer-rdbms's retry and dead-letter topics (PHEE-554), 30-day retention so dead letters outlast the
+      # 7-day default. The importer also creates them if they're missing.
+      - name: zeebe-export.importer-rdbms.retry
+        partitions: 1
+        replicationFactor: 1
+        config:
+          retention.ms: "2592000000"
+      - name: zeebe-export.importer-rdbms.dlq
+        partitions: 1
+        replicationFactor: 1
+        config:
+          retention.ms: "2592000000"
 
 ############################################################
 # Redis — single replica, no auth, local-path storage.

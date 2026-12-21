@@ -4,11 +4,14 @@ verify-batches.py
 
 Submits and verifies bulk batch scenarios via the operations-app REST API.
 
-Default: all 4 non-Mastercard scenarios.
+Default: all 5 non-Mastercard scenarios.
   1. Mojaloop  / Non-GovStack  (tenant: greenbank)
   2. Closedloop / Non-GovStack  (tenant: redbank)
   3. Mojaloop  / GovStack       (tenant: greenbank --govstack)
   4. Closedloop / GovStack       (tenant: redbank   --govstack)
+  5. Programme / Closedloop at redbank (tenant: greenbank --govstack, programme SocialWelfare):
+     greenbank's programme pays redbank's customers; the rows are handed to redbank and paid
+     there on-us from the programme's account at redbank (PHEE-486, GAZ-381)
 
 Usage:
   ./verify-batches.py                    # uses config/config.ini (project default)
@@ -18,7 +21,9 @@ Usage:
 
 Exit status:
   0  every scenario passed
-  1  a scenario failed, timed out or wasn't submitted
+  1  a scenario failed, timed out, wasn't submitted, or left transfers UNKNOWN
+     (Payment Hub doesn't know whether the switch committed them, the payer's
+     hold is kept, and an operator has to decide)
   2  setup problem (config or CSV file missing, MifosX data not loaded)
 """
 
@@ -96,6 +101,19 @@ SCENARIOS = [
         "tenant":   "redbank",
         "govstack": True,
     },
+    {
+        # The same redbank payees, now paid by greenbank's programme: the payer columns are replaced
+        # by the programme's account (bulk-processor's budget-account.*), the CLOSEDLOOP rows are
+        # handed to redbank, checked there (payee accounts, the programme's funds) and paid on-us.
+        # Results are read from greenbank, where the programme batch was submitted.
+        "name":                    "Programme / Closedloop at redbank",
+        "csv":                     CLOSEDLOOP_CSV,
+        "tenant":                  "greenbank",
+        "govstack":                True,
+        "registering_institution": "greenbank",
+        "program":                 "SocialWelfare",
+        "stall_timeout":           180,   # two flows: the programme batch, then redbank's crediting batch
+    },
 ]
 
 # ---------------------------------------------------------------------------
@@ -132,8 +150,8 @@ def submit_scenario(scenario, config_path):
             config_path=config_path,
             tenant=scenario["tenant"],
             govstack=scenario["govstack"],
-            registering_institution=None,
-            program=None,
+            registering_institution=scenario.get("registering_institution"),
+            program=scenario.get("program"),
             secret_key=DEFAULT_SECRET_KEY,
             debug=False,
             show_curl=False,
@@ -239,11 +257,12 @@ def fetch_batch_transfers(domain, batch_id, tenant, page_size=20):
 FAILED_BATCH_NOTE = "Failed Batch Request"   # the importer's note on a batch whose flow failed
 
 
-MOCK_CALLBACK_URL = "http://paymenthub-ee-connector-mock-payment-schema:8080/batches/{}/callback"
+# where submit-batch.py points each batch's status push: the source-BB stand-in (GAZ-381)
+CALLBACK_URL = _submit.SOURCE_BB_CALLBACK_BASE + "/batches/{}/callback"
 
 
 def _in_cluster_http(method, url):
-    """(status, body) of an HTTP call made from bulk-processor's pod (the mock has no ingress), or (None, error)."""
+    """(status, body) of an HTTP call made from bulk-processor's pod (the stand-in has no ingress), or (None, error)."""
     try:
         out = subprocess.run(
             ["kubectl", "-n", "paymenthub", "exec", "deploy/paymenthub-ee-bulk-processor", "-c",
@@ -258,16 +277,16 @@ def _in_cluster_http(method, url):
 
 
 def callback_receiver_present():
-    """Whether the mock receives batch callbacks (e2e-tests PHEE-545): a PUT to the path is 405 if it exists, 404 if not."""
-    status, _ = _in_cluster_http("PUT", MOCK_CALLBACK_URL.format("probe"))
+    """Whether the source-BB stand-in is up to receive batch callbacks: it answers a PUT to the path with 405."""
+    status, _ = _in_cluster_http("PUT", CALLBACK_URL.format("probe"))
     return status == 405
 
 
 def wait_for_callback(correlation_id, timeout=60, poll_interval=5):
-    """The batch's callback body as the mock received it, or None after the timeout (PHEE-545)."""
+    """The batch's callback body as the stand-in received it, or None after the timeout (PHEE-545)."""
     deadline = time.time() + timeout
     while True:
-        status, body = _in_cluster_http("GET", MOCK_CALLBACK_URL.format(correlation_id))
+        status, body = _in_cluster_http("GET", CALLBACK_URL.format(correlation_id))
         if status == 200:
             return body
         if time.time() >= deadline:
@@ -279,6 +298,26 @@ def batch_flow_failed(summary):
     """True if the batch's own flow failed (e.g. "Merge Failed"), whatever its transfers say."""
     notes = (summary or {}).get("notes") or ""
     return str(notes).startswith(FAILED_BATCH_NOTE)
+
+
+def batch_verdict(summary, callback=None):
+    """
+    "PASS", "FAIL" or "UNKNOWN" for a finished batch summary (PHEE-477).
+    UNKNOWN: no transfer failed, but some have an unknown outcome and need an operator.
+    A batch with both failed and UNKNOWN transfers is FAIL; both counts are printed.
+    A batch whose callback didn't reach the stand-in (PHEE-545) is FAIL.
+    """
+    s       = summary or {}
+    total   = s.get("total",      0)
+    succ    = s.get("successful", 0)
+    failed  = s.get("failed",     0)
+    ongoing = s.get("ongoing",    0)
+    unknown = s.get("unknown",    0) or 0
+    if batch_flow_failed(s) or failed > 0 or total == 0 or ongoing != 0 or callback == "missing":
+        return "FAIL"
+    if unknown > 0:
+        return "UNKNOWN"
+    return "PASS" if succ == total else "FAIL"
 
 
 def wait_for_batch(domain, batch_id, tenant, timeout=600, poll_interval=5, stall_timeout=120,
@@ -369,6 +408,7 @@ def print_batch_result(summary, elapsed):
     successful = summary.get("successful", 0)
     failed     = summary.get("failed",     0)
     ongoing    = summary.get("ongoing",    0)
+    unknown    = summary.get("unknown",    0) or 0
     status     = summary.get("status",     "?")
     pct_ok     = summary.get("successPercentage", "?")
     payer_fsp  = summary.get("payerFsp", "?")
@@ -379,6 +419,7 @@ def print_batch_result(summary, elapsed):
     print(f"  Successful       : {successful}  ({pct_ok}%)")
     print(f"  Failed           : {failed}")
     print(f"  Ongoing          : {ongoing}")
+    print(f"  Unknown          : {unknown}")
     print(f"  Payer FSP        : {payer_fsp}")
     if reg_inst and reg_inst != "null":
         print(f"  Registering Inst : {reg_inst}")
@@ -387,10 +428,17 @@ def print_batch_result(summary, elapsed):
     all_done = (ongoing == 0)
     if batch_flow_failed(summary):
         print(fail(f"  Batch flow FAILED: {summary.get('notes')}"))
-    elif all_done and successful == total and failed == 0 and total > 0:
-        print(ok(f"  ALL {total} transactions PASSED"))
-    elif all_done and failed > 0:
+    # "the switch said no" (failed, hold released) and "needs an operator" (unknown,
+    # hold kept) are reported apart, and both can apply to one batch
+    if all_done and failed > 0:
         print(fail(f"  {failed}/{total} transactions FAILED"))
+    if all_done and unknown > 0:
+        print(warn(f"  {unknown}/{total} transactions UNKNOWN — operator decision needed"))
+    problems = failed > 0 or unknown > 0 or batch_flow_failed(summary)
+    if all_done and not problems and successful == total and total > 0:
+        print(ok(f"  ALL {total} transactions PASSED"))
+    elif problems and all_done:
+        pass   # reported above
     elif all_done and total == 0:
         print(warn("  Batch total=0 — transfers may not have started yet (try --timeout 240)"))
         print(warn("  For GovStack: run generate-mifos-vnext-data.py --regenerate if identity mapper is empty"))
@@ -418,6 +466,8 @@ def print_transfers(transfers):
             print(f"{GREEN}{line}{RESET}")
         elif status == "FAILED":
             print(f"{RED}{line}{RESET}")
+        elif status in ("UNKNOWN", "EXCEPTION"):
+            print(f"{YELLOW}{line}{RESET}")
         else:
             print(line)
 
@@ -499,11 +549,14 @@ def main():
         description="Submit and verify bulk batch scenarios",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Scenarios (default: all 4):
+Scenarios (default: all 5):
   1. Mojaloop  / Non-GovStack  --tenant greenbank
   2. Closedloop / Non-GovStack  --tenant redbank
   3. Mojaloop  / GovStack       --tenant greenbank --govstack
   4. Closedloop / GovStack       --tenant redbank   --govstack
+  5. Programme / Closedloop at redbank
+                               --tenant greenbank --govstack --registering-institution greenbank
+                               --program SocialWelfare
 
 Prerequisites for GovStack scenarios:
   identity-account-mapper must be populated — run:
@@ -524,7 +577,7 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
     parser.add_argument("--no-transfers", action="store_true",
                         help="Skip per-transfer detail output")
     parser.add_argument("--no-callback-check", action="store_true",
-                        help="Don't check that each batch's callback reached the mock")
+                        help="Don't check that each batch's callback reached the source-BB stand-in")
     parser.add_argument("--interactive", "-I", action="store_true",
                         help="Interactive mode — choose scenarios and options via prompts")
     args = parser.parse_args()
@@ -679,7 +732,8 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             total    = s.get("total",      0)
             succ     = s.get("successful", 0)
             status   = s.get("status",     "?")
-            marker   = f"{GREEN}✓{RESET}" if succ == total and total > 0 and not batch_flow_failed(s) else f"{RED}✗{RESET}"
+            verdict  = batch_verdict(s)
+            marker   = {"PASS": f"{GREEN}✓{RESET}", "UNKNOWN": f"{YELLOW}?{RESET}"}.get(verdict, f"{RED}✗{RESET}")
             _progress.pop(batch_id, None)
             _print_result(f"  {marker} {name:<38} {succ}/{total} ok  ({elapsed:.0f}s)  [{status}]")
             result_map[batch_id] = {"summary": summary, "elapsed": elapsed}
@@ -689,10 +743,10 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
     with _print_lock:
         print("\r\033[2K", end="", flush=True)   # clear any leftover progress line
 
-    # Callbacks are checked only against a mock that can receive them (e2e-tests PHEE-545); the pinned one answers 404.
+    # Callbacks are checked only when the source-BB stand-in is deployed to receive them.
     check_callbacks = not args.no_callback_check and callback_receiver_present()
     if not args.no_callback_check and not check_callbacks:
-        print(warn("  The mock can't receive batch callbacks (needs mock-payment-schema with PHEE-545): not checking them"))
+        print(warn("  The source-BB stand-in isn't answering, so batch callbacks can't be received: not checking them"))
 
     # Print full details in original submission order.
     results = []
@@ -719,13 +773,30 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
             transfers = fetch_batch_transfers(domain, batch_id, scenario["tenant"])
             print_transfers(transfers)
 
-        # the batch's callback (PHEE-545): checked only when the mock can receive it
+        s_ = summary or {}
+        counted = sum((s_.get(k) or 0) for k in ("successful", "failed", "ongoing", "unknown"))
+        if summary and ((s_.get("unknown") or 0) > 0 or counted < (s_.get("total") or 0)):
+            # always list these: they need an operator decision (PHEE-477). Filtered here: the bff's
+            # ?status= filter only matches transfers stored under the parent batch id, and sub-batch
+            # transfers are stored under their sub-batch id
+            waiting = fetch_batch_transfers(domain, batch_id, scenario["tenant"], page_size=500)
+            unknown_t = [t for t in waiting if t.get("status") == "UNKNOWN"]
+            exception_t = [t for t in waiting if t.get("status") == "EXCEPTION"]
+            if unknown_t:
+                print(warn("\n  Transfers with an UNKNOWN outcome (payer's hold kept):"))
+                print_transfers(unknown_t)
+            if exception_t:
+                # not in the summary's counts: booking or releasing the payer's funds failed
+                print(warn(f"\n  {len(exception_t)} transaction(s) EXCEPTION — booking or releasing the funds failed, operator decision needed:"))
+                print_transfers(exception_t)
+
+        # the batch's callback (PHEE-545): checked only when the stand-in can receive it
         callback = "skipped"
         if check_callbacks and sub.get("correlation_id"):
             body = wait_for_callback(sub["correlation_id"])
             if body is None:
                 callback = "missing"
-                print(fail("  Callback: none reached the mock within 60s"))
+                print(fail("  Callback: none reached the source-BB stand-in within 60s"))
             else:
                 callback = "received"
                 print(ok(f"  Callback: received ({body[:120]})"))
@@ -740,8 +811,8 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
         })
 
     print(bold("\nSUMMARY"))
-    print(f"  {'Scenario':<35} {'Total':>5} {'OK':>5} {'Fail':>5}  Result")
-    print(f"  {'─'*33:<35} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5}  {'─'*6}")
+    print(f"  {'Scenario':<35} {'Total':>5} {'OK':>5} {'Fail':>5} {'Unk':>5}  Result")
+    print(f"  {'─'*33:<35} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5} {'─'*5:>5}  {'─'*6}")
 
     all_passed = True
     for r in results:
@@ -750,22 +821,18 @@ submitted; 2 setup problem (config or CSV missing, MifosX data not loaded).
         if not r["submitted"] or s is None:
             verdict    = fail("NO DATA")
             all_passed = False
-            total_s = ok_s = fail_s = "—"
+            total_s = ok_s = fail_s = unk_s = "—"
         else:
             total_s = str(s.get("total",      0))
             ok_s    = str(s.get("successful", 0))
             fail_s  = str(s.get("failed",     0))
-            total   = s.get("total",      0)
-            succ    = s.get("successful", 0)
-            failed  = s.get("failed",     0)
-            ongoing = s.get("ongoing",    0)
-            passed  = (succ == total and failed == 0 and total > 0 and ongoing == 0
-                       and not batch_flow_failed(s) and r.get("callback") != "missing")
-            verdict = ok("PASS") if passed else fail("FAIL")
-            if not passed:
+            unk_s   = str(s.get("unknown",    0) or 0)
+            v       = batch_verdict(s, r.get("callback"))
+            verdict = {"PASS": ok("PASS"), "UNKNOWN": warn("UNKNOWN — operator decision needed")}.get(v, fail("FAIL"))
+            if v != "PASS":
                 all_passed = False
 
-        print(f"  {r['name']:<35} {total_s:>5} {ok_s:>5} {fail_s:>5}  {verdict}")
+        print(f"  {r['name']:<35} {total_s:>5} {ok_s:>5} {fail_s:>5} {unk_s:>5}  {verdict}")
 
     # Pods that restarted during the run don't fail it on their own (the batches are the
     # verdict), but they explain stuck or slow batches, so name them.
