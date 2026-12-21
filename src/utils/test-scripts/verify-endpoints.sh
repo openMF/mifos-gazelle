@@ -244,7 +244,6 @@ check_no_ingress "Elasticsearch API (debug)"  "$INFRA_NAMESPACE" infra-elasticse
 check_no_ingress "MifosX credit bureau (debug)" "$MIFOSX_NAMESPACE" credit-bureau-ingress
 check_no_ingress "MifosX loan module (debug)" "$MIFOSX_NAMESPACE" loan-module-ingress
 check_no_ingress "MifosX message gateway (debug)" "$MIFOSX_NAMESPACE" message-gateway-ingress
-check_no_ingress "MifosX workflow (debug)"    "$MIFOSX_NAMESPACE" mifos-workflow-ingress
 fi
 
 echo ""

@@ -273,6 +273,7 @@ Add the following to your **local** `/etc/hosts` (or Windows `C:\Windows\System3
 
 ```
 <VM-IP> mifos.mifos.gazelle.test
+<VM-IP> workflow.mifos.gazelle.test
 ```
 
 Login at https://mifos.mifos.gazelle.test with user `mifos` / password `password`. Select tenant: `default`, `greenbank`, `bluebank` or `redbank`.
@@ -305,11 +306,10 @@ The Operations Web UI (`ops`) needs `ops-bk` (its API) and `keycloak-ops` (its l
 
 ### Debug ingresses (off by default)
 
-A default deploy publishes only the hosts above (GAZ-271). Five more ingresses are off, because nothing outside the cluster needs them: the raw Elasticsearch API and the MifosX workflow, credit-bureau, loan-module and message-gateway APIs. Elasticsearch itself is always deployed. Kibana, Operate and the importers reach it inside the cluster. To publish these ingresses, set `debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, run `sudo ./setup-env.sh` (it adds the names below to `/etc/hosts` on a local cluster), and redeploy:
+A default deploy publishes only the hosts above (GAZ-271). Four more ingresses are off, because nothing outside the cluster needs them: the raw Elasticsearch API and the MifosX credit-bureau, loan-module and message-gateway APIs. Elasticsearch itself is always deployed. Kibana, Operate and the importers reach it inside the cluster. To publish these ingresses, set `debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, run `sudo ./setup-env.sh` (it adds the names below to `/etc/hosts` on a local cluster), and redeploy:
 
 ```
 <VM-IP> elasticsearch.mifos.gazelle.test
-<VM-IP> workflow.mifos.gazelle.test
 <VM-IP> credit-bureau.mifos.gazelle.test
 <VM-IP> loan-module.mifos.gazelle.test
 <VM-IP> message-gateway.mifos.gazelle.test

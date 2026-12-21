@@ -198,7 +198,7 @@ Orchestrates MifosX business processes — client onboarding, offboarding and tr
 
 | | |
 |---|---|
-| URL | `http://workflow.<GAZELLE_DOMAIN>`: a debug ingress, off by default (see [Reaching the modules](#reaching-the-modules)) |
+| URL | `http://workflow.<GAZELLE_DOMAIN>` |
 | Port | `8081` |
 | Health | `GET /actuator/health` |
 | API base | `/api/v1` |
@@ -382,13 +382,12 @@ Open `https://mifos.<GAZELLE_DOMAIN>` — by default `https://mifos.mifos.gazell
 
 ### Reaching the modules
 
-The extension modules have no ingress by default (GAZ-271): nothing outside the cluster needs them, and their APIs have no login. Two ways to reach one:
+The workflow engine has an ingress, `http://workflow.<GAZELLE_DOMAIN>`: the OpenSPP agri-credit demo calls it. The credit-bureau, loan-module and message-gateway modules have no ingress by default (GAZ-271): nothing outside the cluster needs them, and their APIs have no login. Two ways to reach one:
 
-- **A port-forward.** The `src/utils/demo-workflow.sh`, `demo-credit-bureau.sh`, `demo-loan-module.sh` and `demo-message-gateway.sh` scripts do this themselves. By hand, for example: `kubectl -n mifosx port-forward svc/credit-bureau 8081:8081`, then use `http://localhost:8081` wherever this page says `http://credit-bureau.<GAZELLE_DOMAIN>`.
+- **A port-forward.** The `src/utils/demo-credit-bureau.sh`, `demo-loan-module.sh` and `demo-message-gateway.sh` scripts do this themselves. By hand, for example: `kubectl -n mifosx port-forward svc/credit-bureau 8081:8081`, then use `http://localhost:8081` wherever this page says `http://credit-bureau.<GAZELLE_DOMAIN>`.
 - **The debug ingresses.** Set `debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, run `sudo ./setup-env.sh -u $USER` (it adds the hosts below to `/etc/hosts` on a local cluster), and redeploy. The URLs on this page then work as written.
 
 ```
-<VM-IP> workflow.mifos.gazelle.test
 <VM-IP> credit-bureau.mifos.gazelle.test
 <VM-IP> loan-module.mifos.gazelle.test
 <VM-IP> message-gateway.mifos.gazelle.test
@@ -400,6 +399,7 @@ The extension modules have no ingress by default (GAZ-271): nothing outside the 
 
 ```
 <VM-IP> mifos.mifos.gazelle.test
+<VM-IP> workflow.mifos.gazelle.test
 ```
 
 ---

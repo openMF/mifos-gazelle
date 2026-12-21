@@ -401,10 +401,8 @@ farmers already hold the account that received the subsidy, so the loan lands in
 and the statement shows the two side by side.
 
 Two things about the workflow rail worth knowing before choosing it. It reaches the engine at
-`workflow.<domain>`, which is a debug ingress, off by default (GAZ-271). So on a default deploy
-`auto` takes the direct rail, and `workflow` stops. To use the workflow rail, either turn the
-debug ingresses on (`debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, then
-`sudo ./setup-env.sh` and a redeploy), or port-forward the engine
+`workflow.<domain>`, which `setup-env.sh` writes to `/etc/hosts`; a machine set up before the
+engine had an ingress needs `sudo ./setup-env.sh` again. Or port-forward the engine
 (`kubectl -n mifosx port-forward svc/mifos-workflow 8081:8081`) and set
 `WORKFLOW_URL=http://localhost:8081`. And the engine
 does not pass a linked savings account through to Fineract, so on that rail the loan is paid out with

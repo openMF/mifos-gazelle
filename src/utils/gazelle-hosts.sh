@@ -18,9 +18,10 @@ GAZELLE_INFRA_HOSTS=( keycloak-ops kibana mongoexpress redpanda-console )
 # the raw Elasticsearch API; Kibana, Operate and the importers reach Elasticsearch inside the cluster
 GAZELLE_INFRA_DEBUG_HOSTS=( elasticsearch )
 
-GAZELLE_MIFOSX_HOSTS=( mifos )
-# the MifosX module APIs; the src/utils/demo-*.sh scripts use port-forwards instead
-GAZELLE_MIFOSX_DEBUG_HOSTS=( credit-bureau loan-module message-gateway workflow )
+# workflow: the OpenSPP agri-credit demo's workflow route calls the engine at workflow.<domain>
+GAZELLE_MIFOSX_HOSTS=( mifos workflow )
+# the other MifosX module APIs; the src/utils/demo-*.sh scripts use port-forwards instead
+GAZELLE_MIFOSX_DEBUG_HOSTS=( credit-bureau loan-module message-gateway )
 
 GAZELLE_PAYMENTHUB_HOSTS=( ops ops-bk bulk-processor channel minio-console zeebe-operate )
 GAZELLE_PAYMENTHUB_DEBUG_HOSTS=( )
