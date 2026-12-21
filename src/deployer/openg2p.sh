@@ -220,6 +220,13 @@ _deploy_openg2p_release() {
   apply_domain_to_file "$chart_work/values.yaml" "$GAZELLE_DOMAIN"
   log_ok
 
+  # No node labelled dedicated=openg2p (single machine, EKS/AKS): drop the
+  # nodeSelector so the pods can run on any node instead of staying Pending.
+  if ! kubectl get nodes -l dedicated=openg2p -o name 2>/dev/null | grep -q .; then
+    log_with_level "$INFO" "No node labelled dedicated=openg2p; $release_name can run on any node"
+    sed -i '/nodeSelector:$/{N;s/nodeSelector:\n *dedicated: openg2p$/nodeSelector: {}/}' "$chart_work/values.yaml"
+  fi
+
   log_step "Fetching $release_name chart dependencies"
   ensure_helm_dependencies "$chart_work"
   log_ok
