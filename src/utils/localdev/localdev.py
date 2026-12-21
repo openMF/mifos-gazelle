@@ -8,6 +8,7 @@ Each switch is also saved as an override file in
 src/deployer/operators/paymenthub/config/cr/local/<name>.yaml (gitignored), which a
 full redeploy and apply-crs.sh merge back in, so the component stays on its build
 (GAZ-385, see localdev-overrides.sh). --restore deletes the file.
+--debug makes a component's JVM listen for a debugger (GAZ-66), saved the same way as <name>.debug.
 Also handles checking out GitHub repositories for components
 """
 
@@ -504,6 +505,24 @@ class LocalDevPatcher:
         except Exception:
             pass
 
+        # Deployments listening for a debugger (--debug): name -> port
+        debug_ports = {}
+        try:
+            result = subprocess.run(
+                ['kubectl', 'get', 'deployments', '-n', 'paymenthub', '-o',
+                 'jsonpath={range .items[*]}{.metadata.name}={.spec.template.spec.containers[0].env[?(@.name=="'
+                 + self.DEBUG_VAR + '")].value}{"\\n"}{end}'],
+                capture_output=True, text=True, timeout=10
+            )
+            if result.returncode == 0:
+                for line in result.stdout.strip().splitlines():
+                    name, _, value = line.partition('=')
+                    m = re.search(r'jdwp=.*address=(?:[^,]*:)?(\d+)', value)
+                    if m:
+                        debug_ports[name.strip()] = m.group(1)
+        except Exception:
+            pass
+
         backup_dir = Path.home() / '.localdev-backups'
 
         patchable_rows = []
@@ -582,6 +601,10 @@ class LocalDevPatcher:
                     cluster_col += "  ⚠️  saved for redeploys, but not running locally"
                 elif is_patched:
                     cluster_col += "  ⚠️  not saved: a redeploy puts the image back (re-run localdev.py --component)"
+                if deploy_name in debug_ports:
+                    cluster_col += f"  🐞 :{debug_ports[deploy_name]}"
+                elif self._debug_file(deploy_name).exists():
+                    cluster_col += "  🐞 saved for redeploys, but not on"
                 patchable_rows.append({'name': component, 'co': co_col, 'up': up_col,
                                        'cluster': cluster_col, 'is_patched': is_patched})
             else:
@@ -628,6 +651,7 @@ class LocalDevPatcher:
         print("  RUNNING   🔧 your build — (CR) via spec.localDev, (direct) patched Deployment;"
               "  📦 registry image")
         print(f"            💾 saved, so a redeploy keeps it on your build ({self.OVERRIDE_DIR})")
+        print("            🐞 :port  the JVM listens for a debugger (--debug; --debug-off to stop)")
 
         print(f"\n{'═' * W}\n")
 
@@ -1067,6 +1091,159 @@ class LocalDevPatcher:
             return self._check_runtime_config(component)
         return True
 
+    # ── Remote debugging (GAZ-66) ────────────────────────────────────────────────
+    # --debug adds JDK_JAVA_OPTIONS with a JDWP agent to the component's CR, so its JVM listens for a
+    # debugger. It's a separate variable from JAVA_TOOL_OPTIONS (heap/GC flags), so neither is edited:
+    # the `java` launcher reads both (every PH-EE image and local build starts with `java -jar`). Works
+    # whether the component runs its image or a local build. Saved as config/cr/local/<name>.debug, which
+    # a redeploy and apply-crs.sh add back (localdev-overrides.sh); --debug-off removes both.
+
+    DEBUG_VAR = 'JDK_JAVA_OPTIONS'
+
+    def _debug_file(self, name: str) -> Path:
+        return self.OVERRIDE_DIR / f"{name}.debug"
+
+    @staticmethod
+    def _jdwp_options(port: int, suspend: bool) -> str:
+        # address=*:<port>: since JDK 9 a bare port listens on localhost only, which a port-forward can't reach.
+        return f"-agentlib:jdwp=transport=dt_socket,server=y,suspend={'y' if suspend else 'n'},address=*:{port}"
+
+    def _debug_target(self, component: str) -> Optional[Tuple[str, str]]:
+        """(CR name, namespace) for a component that can be debugged, or None after saying why not."""
+        if component not in self.config or not self.config[component].get('k8s_deploy_name'):
+            print(f"❌ Component '{component}' has no k8s_deploy_name in localdev.ini")
+            return None
+        comp_config = self.config[component]
+        if comp_config.get('app_type', 'springboot') != 'springboot':
+            print(f"❌ {component} isn't a Java component, so there's no JVM to debug")
+            return None
+        if not self._has_cr(component):
+            print(f"❌ {component} has no PaymentHubDeployment CR, so --debug can't set it "
+                  f"(the operator itself is patched directly: add the JDWP flag to its Deployment by hand)")
+            return None
+        return comp_config['k8s_deploy_name'], comp_config.get('k8s_namespace', 'paymenthub')
+
+    def _cr_environment(self, name: str, namespace: str) -> Optional[list]:
+        import json as _json
+        result = self._kubectl('get', self.CR_KIND, name, '-n', namespace, '-o', 'json')
+        if result.returncode != 0:
+            print(f"  ❌ kubectl get failed: {result.stderr.strip()}")
+            return None
+        return _json.loads(result.stdout).get('spec', {}).get('environment') or []
+
+    def _deployment_env_value(self, name: str, namespace: str, var: str) -> str:
+        result = self._kubectl('get', 'deployment', name, '-n', namespace, '-o',
+                               f'jsonpath={{.spec.template.spec.containers[0].env[?(@.name=="{var}")].value}}')
+        return result.stdout.strip() if result.returncode == 0 else ''
+
+    def _wait_for_debug_env(self, name: str, namespace: str, want: str, timeout_s: int = 90) -> bool:
+        """Wait until the operator has rendered JDK_JAVA_OPTIONS = want ('' = gone), then for the rollout."""
+        import time
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if self._deployment_env_value(name, namespace, self.DEBUG_VAR) == want:
+                return subprocess.run(['kubectl', 'rollout', 'status', 'deployment', name,
+                                       '-n', namespace, '--timeout=300s']).returncode == 0
+            time.sleep(2)
+        print(f"  ⚠️  The operator hasn't re-rendered {name} after {timeout_s}s — "
+              f"check: kubectl logs deploy/{self.OPERATOR_DEPLOYMENT} -n {namespace}")
+        return False
+
+    def _jvm_listening(self, name: str, namespace: str, port: int, timeout_s: int = 60) -> bool:
+        """The JVM prints this line as soon as the agent starts, before the app itself."""
+        import time
+        want = f"Listening for transport dt_socket at address: {port}"
+        deadline = time.time() + timeout_s
+        while time.time() < deadline:
+            if want in self._kubectl('logs', '-n', namespace, f'deployment/{name}', '--tail=500').stdout:
+                return True
+            time.sleep(3)
+        return False
+
+    def _patch_debug_env(self, name: str, namespace: str, env: list, value: str) -> bool:
+        """Set (value) or remove ('') the JDK_JAVA_OPTIONS entry with a JSON patch, so the other
+        entries stay as they are. The test op makes the patch fail if the list changed meanwhile."""
+        import json as _json
+        idx = next((i for i, e in enumerate(env) if e.get('name') == self.DEBUG_VAR), None)
+        if idx is None and not value:
+            return True
+        if idx is None:
+            ops = [{'op': 'add', 'path': '/spec/environment/-', 'value': {'name': self.DEBUG_VAR, 'value': value}}]
+        else:
+            ops = [{'op': 'test', 'path': f'/spec/environment/{idx}/name', 'value': self.DEBUG_VAR}]
+            ops.append({'op': 'replace', 'path': f'/spec/environment/{idx}/value', 'value': value} if value
+                       else {'op': 'remove', 'path': f'/spec/environment/{idx}'})
+        result = self._kubectl('patch', self.CR_KIND, name, '-n', namespace, '--type', 'json',
+                               '-p', _json.dumps(ops))
+        if result.returncode != 0:
+            print(f"  ❌ kubectl patch failed: {result.stderr.strip()}")
+            return False
+        return True
+
+    def debug_component(self, component: str, port: int = 5005, suspend: bool = False) -> bool:
+        """Make the component's JVM listen for a debugger on `port`."""
+        target = self._debug_target(component)
+        if not target:
+            return False
+        name, namespace = target
+        env = self._cr_environment(name, namespace)
+        if env is None:
+            return False
+        for e in env:
+            if e.get('name') == 'JAVA_TOOL_OPTIONS' and 'jdwp' in (e.get('value') or ''):
+                print(f"  ⚠️  JAVA_TOOL_OPTIONS on {name} already has a JDWP agent: the JVM won't start with two. "
+                      f"Remove it from the CR first.")
+                return False
+        options = self._jdwp_options(port, suspend)
+        print(f"🐞 {component}: JVM debug on port {port}{' (waits for the debugger before starting)' if suspend else ''}")
+        if not self._patch_debug_env(name, namespace, env, options):
+            return False
+        path = self._debug_file(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            f"# Written by localdev.py --debug (GAZ-66): {name}'s JVM listens for a debugger, and a redeploy keeps it.\n"
+            f"# Not committed. `localdev.py --debug-off --component <name>` deletes it.\n"
+            f"# localdev-debug-options: {options}\n")
+        print(f"  💾 Saved for redeploys: {path}")
+        print("  ⏳ Waiting for the operator to restart the pod...")
+        if not self._wait_for_debug_env(name, namespace, options):
+            return False
+        if not self._jvm_listening(name, namespace, port):
+            print(f"  ⚠️  The pod is up, but its log doesn't say the JVM is listening on {port} yet — "
+                  f"check: kubectl logs -n {namespace} deployment/{name} | grep -i jdwp")
+            return False
+        print(f"  ✅ Listening. Forward the port, then attach your IDE (Remote JVM Debug) to localhost:{port}:")
+        print(f"      kubectl port-forward -n {namespace} deployment/{name} {port}:{port}")
+        print("  💡 Set breakpoints to suspend the thread, not the whole VM: a VM paused for ~90s fails its")
+        print("     liveness probe and Kubernetes restarts the pod.")
+        print(f"  💡 Back to normal: ./localdev.py --debug-off --component {component}")
+        return True
+
+    def debug_off(self, component: str) -> bool:
+        """Remove the debug agent added by --debug."""
+        target = self._debug_target(component)
+        if not target:
+            return False
+        name, namespace = target
+        env = self._cr_environment(name, namespace)
+        if env is None:
+            return False
+        path = self._debug_file(name)
+        if path.exists():
+            path.unlink()
+            print(f"  🗑  Removed {path}")
+        current = next((e.get('value') or '' for e in env if e.get('name') == self.DEBUG_VAR), None)
+        if current is None:
+            print(f"⏭️  {component}: debug isn't on")
+            return True
+        if 'jdwp' not in current:
+            print(f"⏭️  {component}: {self.DEBUG_VAR} is set but has no JDWP agent, so it isn't --debug's: left alone")
+            return True
+        if not self._patch_debug_env(name, namespace, env, ''):
+            return False
+        print(f"✅ Debug off for {component} — waiting for the operator to restart the pod...")
+        return self._wait_for_debug_env(name, namespace, '')
+
     # A webapp's image writes its runtime config (API and Keycloak URLs) into the html root when the
     # container starts. With spec.localDev that root is the host's build output, so a rebuild replaces
     # the rendered file with the empty placeholder from public/ and the app loses its URLs (the Ops UI
@@ -1326,6 +1503,10 @@ Examples:
 
   # Put the runtime config back after building dist/ yourself
   ./localdev.py --refresh-config --component operationsui-react
+
+  # Let a debugger attach to a component's JVM (port 5005), then turn it off again
+  ./localdev.py --debug --component channel
+  ./localdev.py --debug-off --component channel
         """
     )
     
@@ -1384,6 +1565,28 @@ Examples:
         help="Re-render a webapp's runtime config after you rebuilt dist/ yourself (use with --component)"
     )
     parser.add_argument(
+        '--debug',
+        action='store_true',
+        help="Make a Java component's JVM listen for a debugger (JDWP); kept across redeploys (use with --component)"
+    )
+    parser.add_argument(
+        '--debug-off',
+        action='store_true',
+        help='Remove the debugger agent that --debug added (use with --component)'
+    )
+    parser.add_argument(
+        '--debug-port',
+        type=int,
+        default=5005,
+        help='Port the JVM listens on for --debug (default: 5005)'
+    )
+    parser.add_argument(
+        '--debug-suspend',
+        action='store_true',
+        help='With --debug: the JVM waits for a debugger before starting, to debug startup '
+             '(probes may restart the pod if you take too long)'
+    )
+    parser.add_argument(
         '--clean-backups',
         action='store_true',
         help='Remove stale localdev backup files whose deployments have been replaced by a full redeploy'
@@ -1396,6 +1599,15 @@ Examples:
 
         if args.clean_backups:
             patcher.clean_backups()
+        elif args.debug or args.debug_off:
+            flag = '--debug' if args.debug else '--debug-off'
+            if not args.component:
+                print(f"❌ {flag} needs --component")
+                sys.exit(1)
+            ok = (patcher.debug_component(args.component, args.debug_port, args.debug_suspend) if args.debug
+                  else patcher.debug_off(args.component))
+            if not ok:
+                sys.exit(1)
         elif args.restart or args.rebuild or args.refresh_config:
             flag = '--restart' if args.restart else '--rebuild' if args.rebuild else '--refresh-config'
             if not args.component:
