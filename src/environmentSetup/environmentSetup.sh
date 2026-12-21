@@ -144,26 +144,16 @@ add_hosts() {
 
         local DOMAIN="${GAZELLE_DOMAIN:-mifos.gazelle.test}"
 
-        local VNEXTHOSTS=( mongohost.$DOMAIN mongo-express.$DOMAIN \
-            vnextadmin.$DOMAIN elasticsearch.$DOMAIN kibana.$DOMAIN redpanda-console.$DOMAIN \
-            mongoexpress.$DOMAIN fspiop.$DOMAIN bluebank.$DOMAIN greenbank.$DOMAIN \
-            keycloak-ops.$DOMAIN )
-
-        local PHEEHOSTS=( ops.$DOMAIN ops-bk.$DOMAIN \
-            bulk-processor.$DOMAIN connector-bulk.$DOMAIN messagegateway.$DOMAIN \
-            minio-console.$DOMAIN bill-pay.$DOMAIN channel.$DOMAIN \
-            channel-gsma.$DOMAIN crm.$DOMAIN \
-            mojaloop.$DOMAIN vouchers.$DOMAIN \
-            zeebeops.$DOMAIN zeebe-operate.$DOMAIN zeebe-gateway.$DOMAIN \
-            notifications.$DOMAIN )
-
-        local MIFOSXHOSTS=( mifos.$DOMAIN workflow.$DOMAIN credit-bureau.$DOMAIN \
-            loan-module.$DOMAIN message-gateway.$DOMAIN )
-        local OPENSPPHOSTS=( openspp.$DOMAIN )
-        local OPENG2PHOSTS=( openg2p.$DOMAIN social-registry.$DOMAIN \
-            pbms.$DOMAIN spar.$DOMAIN g2p-bridge.$DOMAIN \
-            keycloak.$DOMAIN )
-        local ALL_GAZELLE_HOSTS=( "${MIFOSXHOSTS[@]}" "${PHEEHOSTS[@]}" "${VNEXTHOSTS[@]}" "${OPENSPPHOSTS[@]}" "${OPENG2PHOSTS[@]}" )
+        # The names come from src/utils/gazelle-hosts.sh, the same list verify-endpoints.sh
+        # checks the cluster's ingresses against (GAZ-271). Every component's names are written
+        # whether or not it is enabled, so enabling one later needs no new setup-env.sh run.
+        # The debug ingresses' names are written only when debug_ingresses is on.
+        local ALL_GAZELLE_HOSTS=() _component _label
+        for _component in infra mifosx paymenthub vnext openspp openg2p; do
+            while IFS= read -r _label; do
+                [[ -n "$_label" ]] && ALL_GAZELLE_HOSTS+=( "$_label.$DOMAIN" )
+            done < <(gazelle_component_hosts "$_component")
+        done
 
         # Determine which IP to use.
         #

@@ -1,15 +1,22 @@
 #!/bin/bash
 
-# Variables
-ELASTICSEARCH_HOST="elasticsearch.mifos.gazelle.test"  # Replace with your Elasticsearch host
-# Elasticsearch sits behind NGINX basic auth (GAZ-387); Gazelle runs it with its own security off
-ES_USER=$(kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.username}' | base64 -d)
-ES_PASSWORD=$(kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.password}' | base64 -d)
+# Reaches Elasticsearch through a port-forward: its ingress is off by default (GAZ-271).
+# Gazelle runs Elasticsearch with its own security off, so no login is needed.
+LOCAL_PORT="${LOCAL_PORT:-19200}"
 INDEX_NAME="my_index"                      # Name of the index to create
+
+kubectl port-forward -n infra svc/infra-elasticsearch "$LOCAL_PORT:9200" >/dev/null 2>&1 &
+PF_PID=$!
+trap 'kill $PF_PID 2>/dev/null' EXIT
+for _ in $(seq 1 20); do
+  curl -s "http://localhost:$LOCAL_PORT" >/dev/null 2>&1 && break
+  sleep 0.5
+done
+ELASTICSEARCH_HOST="localhost:$LOCAL_PORT"
 
 # Step 1: Create an Index
 echo "Creating index '$INDEX_NAME'..."
-curl -u "$ES_USER:$ES_PASSWORD" -X PUT "http://$ELASTICSEARCH_HOST/$INDEX_NAME" -H "Content-Type: application/json" -d'
+curl -s -X PUT "http://$ELASTICSEARCH_HOST/$INDEX_NAME" -H "Content-Type: application/json" -d'
 {
   "settings": {
     "number_of_shards": 1,
@@ -27,14 +34,14 @@ fi
 
 # Step 2: Add Sample Data
 echo "Adding sample data to '$INDEX_NAME'..."
-curl -u "$ES_USER:$ES_PASSWORD" -X POST "http://$ELASTICSEARCH_HOST/$INDEX_NAME/_doc/1" -H "Content-Type: application/json" -d'
+curl -s -X POST "http://$ELASTICSEARCH_HOST/$INDEX_NAME/_doc/1" -H "Content-Type: application/json" -d'
 {
   "name": "John Doe",
   "age": 30,
   "city": "New York"
 }'
 
-curl -u "$ES_USER:$ES_PASSWORD" -X POST "http://$ELASTICSEARCH_HOST/$INDEX_NAME/_doc/2" -H "Content-Type: application/json" -d'
+curl -s -X POST "http://$ELASTICSEARCH_HOST/$INDEX_NAME/_doc/2" -H "Content-Type: application/json" -d'
 {
   "name": "Jane Smith",
   "age": 25,
@@ -51,7 +58,7 @@ fi
 
 # Step 3: Query the Data
 echo "Querying data from '$INDEX_NAME'..."
-curl -u "$ES_USER:$ES_PASSWORD" -X GET "http://$ELASTICSEARCH_HOST/$INDEX_NAME/_search"
+curl -s -X GET "http://$ELASTICSEARCH_HOST/$INDEX_NAME/_search"
 
 # Check if the query was successful
 if [ $? -eq 0 ]; then

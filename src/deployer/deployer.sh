@@ -181,11 +181,20 @@ deploy_infrastructure() {
 
   ensure_helm_dependencies "$INFRA_CHART_DIR"
 
+  # The raw Elasticsearch API's ingress is a debug ingress (GAZ-271): Kibana, Operate and the
+  # importers reach Elasticsearch inside the cluster, so it is published only when
+  # debug_ingresses is on. Elasticsearch itself is always deployed.
+  local infra_overrides="$DEPLOY_WORK_DIR/infra-overrides.yaml"
+  mkdir -p "$DEPLOY_WORK_DIR"
+  local es_ingress=false
+  if debug_ingresses_on; then es_ingress=true; fi
+  printf 'elasticsearch:\n  ingress:\n    enabled: %s\n' "$es_ingress" > "$infra_overrides"
+
   log_step "Helm chart (infra)"
   if [ "$debug" = true ]; then
-    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME"
+    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME" "$infra_overrides"
   else
-    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME" >> /dev/null 2>&1
+    deploy_helm_chart_from_dir "$RUN_DIR/src/deployer/helm/infra" "$INFRA_NAMESPACE" "$INFRA_RELEASE_NAME" "$infra_overrides" >> /dev/null 2>&1
   fi
   check_command_execution $? "deploy_helm_chart_from_dir infra"
   log_ok
@@ -321,6 +330,29 @@ delete_apps() {
 }
 
 #------------------------------------------------------------
+# Description : With debug_ingresses on (GAZ-271), warns when /etc/hosts on this machine
+#               lacks a debug ingress's host name: setup-env.sh writes those names only
+#               when the switch is on, so turning it on needs one more setup-env.sh run.
+# Usage : warn_missing_debug_hosts
+#------------------------------------------------------------
+warn_missing_debug_hosts() {
+  debug_ingresses_on || return 0
+  [[ "$environment" == "local" || "$environment" == "mac" ]] || return 0
+  local component label missing=()
+  for component in infra mifosx paymenthub vnext; do
+    while IFS= read -r label; do
+      [[ -n "$label" ]] || continue
+      grep -qE "[[:space:]]$label\.$GAZELLE_DOMAIN([[:space:]]|\$)" /etc/hosts 2>/dev/null \
+        || missing+=( "$label.$GAZELLE_DOMAIN" )
+    done < <(comm -13 <(gazelle_component_hosts "$component" false | sort) \
+                      <(gazelle_component_hosts "$component" true | sort))
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    log_warn "debug_ingresses is on, but /etc/hosts doesn't have: ${missing[*]}. Run: sudo ./setup-env.sh"
+  fi
+}
+
+#------------------------------------------------------------
 # Description : Orchestrates deployment of apps (infra, vnext, etc.).
 # Usage : deploy_apps <"app1 app2"... > [redeploy]
 # Example: deploy_apps _ "vnext mifosx" true
@@ -390,5 +422,6 @@ deploy_apps() {
   done
 
   save_applied_domain
+  warn_missing_debug_hosts
   print_deployment_end_message "$data_gen_failed"
 }

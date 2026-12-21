@@ -309,7 +309,8 @@ elasticsearch:
     replicaCount: 0
 
   ingress:
-    enabled: true
+    # a debug ingress (GAZ-271): ./run.sh sets this from debug_ingresses in config/config.ini
+    enabled: false
     ingressClassName: nginx
     hostname: elasticsearch.mifos.gazelle.test
     annotations:

@@ -93,6 +93,15 @@ deploy_mifosx_from_yaml() {
     apply_domain_to_file "$MIFOSX_MANIFESTS_DIR/message-gateway-ingress.yaml" "$GAZELLE_DOMAIN"
     log_ok
 
+    # The module APIs' ingresses are debug ingresses (GAZ-271): nothing outside the cluster
+    # uses them, so they are published only when debug_ingresses is on.
+    if ! debug_ingresses_on; then
+      rm -f "$MIFOSX_MANIFESTS_DIR/mifos-workflow-ingress.yaml" \
+            "$MIFOSX_MANIFESTS_DIR/credit-bureau-ingress.yaml" \
+            "$MIFOSX_MANIFESTS_DIR/loan-module-ingress.yaml" \
+            "$MIFOSX_MANIFESTS_DIR/message-gateway-ingress.yaml"
+    fi
+
     check_mifosx_images "$MIFOSX_MANIFESTS_DIR"
 
     log_step "Restoring MifosX database dump"
