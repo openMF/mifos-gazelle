@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # multinode.sh -- Join an additional node to an existing local k3s cluster, and
-# optionally dedicate it to a role (e.g. "openg2p") via a taint + label so only
-# workloads that explicitly tolerate that role land there.
+# optionally label it with a role (e.g. "openg2p") so charts can choose to run their pods there.
 #
 # This does NOT decide which physical machine should get which role based on
 # RAM/CPU — different users will have different hardware (e.g. a 16GB Pi 5 and
@@ -15,7 +14,7 @@
 #              machine that is already the k3s server. SSHes to the target
 #              node, installs a matching-version k3s agent pointed at this
 #              server, waits for it to register Ready, and (if -r was given)
-#              tags it with a dedicated-role taint + label.
+#              tags it with a dedicated-role label.
 #------------------------------------------------------------------------------
 env_join_node_main() {
     if ! is_local_cluster_installed; then
@@ -119,9 +118,8 @@ EOF
     fi
 
     if [[ -n "${join_role:-}" ]]; then
-        log_step "Dedicating '$remote_hostname' to role '$join_role' (taint + label)"
+        log_step "Dedicating '$remote_hostname' to role '$join_role' (label)"
         kubectl label node "$remote_hostname" "dedicated=${join_role}" --overwrite > /dev/null
-        kubectl taint node "$remote_hostname" "dedicated=${join_role}:NoSchedule" --overwrite > /dev/null
         log_ok
     fi
 
@@ -136,9 +134,7 @@ EOF
         | sed 's/^/      /'
 
     if [[ -n "${join_role:-}" ]]; then
-        printf "\n    '%s' now only accepts workloads that tolerate dedicated=%s:NoSchedule.\n" "$remote_hostname" "$join_role"
         printf "    To pin a Helm chart's pods to this role, add to its values.yaml:\n"
         printf "      nodeSelector: { dedicated: %s }\n" "$join_role"
-        printf "      tolerations: [{ key: dedicated, operator: Equal, value: %s, effect: NoSchedule }]\n" "$join_role"
     fi
 }
