@@ -42,7 +42,7 @@ deploy_ph(){
 
   # Step 1 — infra services via Helm (Zeebe, operationsmysql, Redis, MinIO, Kafka)
   # Helm --wait already blocks until all chart pods are ready; no extra wait needed.
-  deploy_ph_infra_helm
+  deploy_ph_infra_helm || return 1
 
   # Step 2 — secrets
   log_step "Creating elastic secrets"
@@ -64,11 +64,11 @@ deploy_ph(){
   deploy_source_bb_stand_in || return 1
 
   # Step 4 — wait for all CRs to reach ready (operator has created K8s resources)
-  wait_for_phee_crs_ready
+  wait_for_phee_crs_ready || return 1
 
   # Step 4b — wait for all operator-managed pods to pass their readiness probes
   # (CRs become ready when Deployments are created, not when pods are Running)
-  wait_for_pods_ready "$PH_NAMESPACE" "${startup_timeout:-600}"
+  wait_for_pods_ready "$PH_NAMESPACE" "${startup_timeout:-600}" || return 1
 
   # Step 5 — curl BPMN files directly to zeebe-ops via its ingress
   deploy_bpmns

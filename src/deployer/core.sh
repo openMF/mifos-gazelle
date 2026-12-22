@@ -80,17 +80,20 @@ wait_for_pods_ready() {
             return 1
         fi
 
-        local not_ready
-        not_ready=$(kubectl get pods -n "$namespace" --no-headers 2>/dev/null \
-            | awk '{split($2,a,"/"); if(a[1]!=a[2] || a[1]==0) print}')
-
-        if [ -z "$not_ready" ]; then
-            stable_count=$((stable_count + 1))
-            log_with_verbose_check "$debug" "$DEBUG" "All pods ready — stable count: $stable_count/3"
-            [ "$stable_count" -ge 3 ] && break
+        local pod_output not_ready
+        if pod_output=$(kubectl get pods -n "$namespace" --no-headers 2>/dev/null); then
+            not_ready=$(echo "$pod_output" | awk '{split($2,a,"/"); if(a[1]!=a[2] || a[1]==0) print}')
+            if [[ -n "$pod_output" && -z "$not_ready" ]]; then
+                stable_count=$((stable_count + 1))
+                log_with_verbose_check "$debug" "$DEBUG" "All pods ready — stable count: $stable_count/3"
+                [ "$stable_count" -ge 3 ] && break
+            else
+                stable_count=0
+                log_with_verbose_check "$debug" "$DEBUG" "Pods missing or not ready — waiting ${interval}s..."
+            fi
         else
             stable_count=0
-            log_with_verbose_check "$debug" "$DEBUG" "Some pods not ready — waiting ${interval}s..."
+            log_with_verbose_check "$debug" "$DEBUG" "Failed to query $namespace pods — waiting ${interval}s..."
         fi
 
         sleep "$interval"
