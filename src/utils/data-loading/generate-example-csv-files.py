@@ -307,7 +307,7 @@ Generated files (suffix indicates row count):
 
 Tenant/Mode mapping:
   - CLOSEDLOOP → redbank tenant (payer and payees: redbank pays only its own customers, on-us)
-    * Uses minimal_mock_fund_transfer workflow
+    * Paid on-us by redbank (onus-transfer workflow)
     * Direct transfers within same Payment Hub instance
     * For testing: ./submit-batch.py -f bulk-gazelle-closedloop-N.csv --tenant redbank
 

@@ -148,7 +148,6 @@ def register_with_identity_mapper(namespace, client, registering_institution):
     }
 
     headers = {
-        "X-CallbackURL": "http://paymenthub-ee-connector-mock-payment-schema:8080/beneficiary/registration/callback",
         "X-Registering-Institution-ID": registering_institution,
         "Content-Type": "application/json",
         "Accept": "application/json"
