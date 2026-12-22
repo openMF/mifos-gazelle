@@ -9,6 +9,7 @@
 - [How k8s-direct mode Works](#how-k8s-direct-mode-works)
 - [Command Reference](#command-reference)
 - [Build Loop](#build-loop)
+- [Debugging a Component](#debugging-a-component)
 - [Working From Forks](#working-from-forks)
 - [localdev.ini Configuration](#localdevini-configuration)
 - [Configured Components](#configured-components)
@@ -103,6 +104,7 @@ cd ~/mifos-gazelle/src/utils/localdev
 | | `📦 image <tag>` | The registry image |
 | | `… (stale backup — run --clean-backups)` | A k8s-direct backup is left over after a redeploy put the image back |
 | | `⚠️  reverted → …` | A backup exists but the Deployment no longer runs your build |
+| | `… 🐞 :5005` | The JVM listens for a debugger on that port ([Debugging a Component](#debugging-a-component)) |
 
 Components under **checkout only** have no Deployment to patch, so they have no RUNNING column.
 
@@ -139,7 +141,7 @@ kubectl set env deployment/paymenthub-ee-operator -n paymenthub LOCALDEV_ENABLED
 ```
 This also needs an operator build that includes PHEE-455 (openMF/paymenthub-ee-k8s-operators). The pinned image (`dev-7350a2c` or later, in `operator_deployment.yaml`) has it. To test operator changes of your own, run it from a local build ([below](#running-the-operator-from-a-local-build)).
 
-A full redeploy (`./run.sh -m deploy`) reapplies the CR files with `kubectl apply`, which keeps a `localDev` that `localdev.py` added. `cleanapps` deletes the CRs, so a fresh deploy starts on images.
+A redeploy (`./run.sh -m deploy`, or `src/utils/apply-crs.sh`) keeps every component you switched to a local build: `localdev.py` saves each one in `src/deployer/operators/paymenthub/config/cr/local/<name>.yaml` (gitignored), and the deploy merges those files over the committed CRs on a local cluster. That holds after `cleanapps` too, since the saved files stay. `--restore` deletes a component's file; `--status` marks saved components with 💾. To deploy everything from images, set `GAZELLE_LOCALDEV_OVERRIDES=false`, or `localdev_overrides = false` under `[kubernetes]` in `config/config.ini`.
 
 ---
 
@@ -197,6 +199,12 @@ Nothing reconciles the operator's own Deployment (`paymenthub.sh` applies it dir
 # Pick up a rebuilt jar (deletes the pod, waits for the new one to be Ready)
 ./localdev.py --restart --component importer-rdbms
 
+# Let a debugger attach to a component's JVM on port 5005; kept across redeploys
+./localdev.py --debug --component channel
+./localdev.py --debug --component channel --debug-port 5006      # another port
+./localdev.py --debug --component channel --debug-suspend        # JVM waits for the debugger (debug startup)
+./localdev.py --debug-off --component channel
+
 # Delete k8s-direct backups whose Deployment a redeploy has already put back on the image
 ./localdev.py --clean-backups
 
@@ -215,6 +223,37 @@ cd ~/paymenthub-ee-data-pipeline/importer-rdbms
 ~/mifos-gazelle/src/utils/localdev/localdev.py --restart --component importer-rdbms
 kubectl logs -f -n paymenthub -l app=paymenthub-ee-importer-rdbms
 ```
+
+---
+
+## Debugging a Component
+
+`--debug` lets an IDE debugger attach to a component's JVM in the cluster (GAZ-66). It works whether the component runs its image or your local build. The PH-EE components run on JDK 21.
+
+```bash
+cd ~/mifos-gazelle/src/utils/localdev
+./localdev.py --debug --component channel
+kubectl port-forward -n paymenthub deployment/paymenthub-ee-connector-channel 5005:5005
+```
+
+Then attach your IDE to `localhost:5005`:
+
+- **IntelliJ IDEA:** Run → Edit Configurations → + → *Remote JVM Debug*, host `localhost`, port `5005`, "Attach to remote JVM".
+- **VS Code** (Extension Pack for Java), in `launch.json`: `{ "type": "java", "request": "attach", "name": "channel", "hostName": "localhost", "port": 5005 }`
+
+Open the component's repo in the IDE so breakpoints map to source. For a component on its image, check out the commit the image was built from (the tag is `dev-<commit>`: `--status` shows it), or the line numbers won't match.
+
+**What `--debug` does.** It adds one entry, `JDK_JAVA_OPTIONS=-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=*:5005`, to `spec.environment` on the component's CR. The operator restarts the pod with it, and `--debug` waits until the JVM logs `Listening for transport dt_socket at address: 5005`. `JAVA_TOOL_OPTIONS` (the heap and GC flags in the CR) is left as it is: the `java` launcher reads both. `address=*:` matters: since JDK 9 a bare port listens only inside the pod, which `kubectl port-forward` can't reach.
+
+**Redeploys.** `--debug` also saves `src/deployer/operators/paymenthub/config/cr/local/<cr-name>.debug` (gitignored, like the [local build overrides](#how-cr-mode-works)). `./run.sh -m deploy` and `src/utils/apply-crs.sh` add the entry back on a local cluster, and print `🐞 localdev: <name> listens for a debugger`. `--debug-off` removes the entry and the file. `--status` marks a debuggable component `🐞 :5005`.
+
+**Keep it short at a breakpoint.** Set breakpoints to suspend the *thread*, not the whole VM. IntelliJ suspends all threads by default (right-click the breakpoint → Suspend: Thread); `jdb` always does. A whole VM paused for about 90 seconds fails its liveness probe (3 failures, 30 s apart) and Kubernetes restarts the pod, which ends the session. A paused request also times out for its caller, so a payment flow may fail or be retried.
+
+**Debugging startup.** `--debug-suspend` makes the JVM wait for the debugger before the app starts. Attach within the probes' initial delay (45–60 s for most components), or the pod is restarted before you get there.
+
+**Several components.** Each pod listens on 5005 inside its own network, so `--debug` several components with the same port and forward each to a different local port: `kubectl port-forward ... deployment/<name> 5006:5005`.
+
+`--debug` is for Java components with a CR. It refuses webapps (no JVM) and the operator itself (no CR: add the JDWP flag to its Deployment by hand). MifosX (Fineract) isn't managed by `localdev.py`.
 
 ---
 
@@ -280,9 +319,8 @@ The mode is picked at run time by checking whether the CR exists. The operator i
 | `module` | No | Subdirectory of a multi-module repo that holds the service |
 | `branch_or_tag` | No | Your working branch or a tag (default: `base_branch`) |
 
-Sections sharing one repo (`importer-rdbms`/`zeebe-ops`/`importer-es`,
-`mock-payment`/`integration-test`) share one working tree, so give them the same
-`branch_or_tag`.
+Sections sharing one repo (`importer-rdbms`/`zeebe-ops`/`importer-es`) share one
+working tree, so give them the same `branch_or_tag`.
 
 ### Variable Expansion
 
@@ -312,7 +350,6 @@ branch_or_tag   = dev
 | `channel` | `paymenthub-ee-connector-channel` | `paymenthub-ee-connector-channel` |
 | `bulk-processor` | `paymenthub-ee-bulk-processor` | `paymenthub-ee-bulk-processor` |
 | `connector-bulk` | `paymenthub-ee-connector-bulk` | `paymenthub-ee-connector-bulk` |
-| `mock-payment` | `paymenthub-ee-e2e-tests` (`mock-payment-schema`) | `paymenthub-ee-connector-mock-payment-schema` |
 | `operations-app` | `paymenthub-ee-bff` | `paymenthub-ee-bff` |
 | `operationsui-react` | `paymenthub-ee-operationsui-react` (`dist`, webapp) | `paymenthub-ee-operationsui-react` |
 | `importer-rdbms` | `paymenthub-ee-data-pipeline` (`importer-rdbms`) | `paymenthub-ee-importer-rdbms` |
@@ -428,5 +465,5 @@ chmod 644 ~/your-project/build/libs/*.jar
 ## Notes
 
 - **Single-node only:** `hostPath` is node-specific. This tooling is designed for single-node k3s local development.
-- **Redeploys:** `./run.sh -m deploy` keeps CR-mode `localDev` settings, but reapplies the operator's own Deployment, which undoes a k8s-direct patch. `--status` then shows a stale backup; run `--clean-backups`, then `--setup` again.
-- **Remote debugging:** Add JVM debug flags to the command in the patched deployment, then `kubectl port-forward deployment/your-component 5005:5005 -n paymenthub`.
+- **Redeploys:** `./run.sh -m deploy` keeps every saved local build, the operator's k8s-direct one included (its saved file is applied to the operator's Deployment). Run `--restore`, or delete the component's file in `config/cr/local/`, to go back to the image. A file for a component Gazelle no longer deploys (for example `paymenthub-ee-connector-mock-payment-schema.yaml`) is never used; delete it to keep `--status` tidy.
+- **Remote debugging:** `./localdev.py --debug --component <name>`, then `kubectl port-forward -n paymenthub deployment/<cr-name> 5005:5005`. See [Debugging a Component](#debugging-a-component).

@@ -595,6 +595,9 @@ Payment Hub posts to whatever URL it was given in the X-CallbackURL header of th
      "batchId": "<Payment Hub's own batch id>",
      "message": "The Batch Aggregation API was complete with : 75"}
 
+A batch uploaded with X-Registering-Institution-ID gets GovStack's BulkPaymentStatusUpdate
+instead (PHEE-492): the same text is in "note", with the batch's counts and amounts.
+
 Neither id in that body is the X-CorrelationID PBMS sent, so the batch is identified
 by the reference carried in the URL path instead. The body's batchId is kept: that,
 not our correlation id, is what the operations API is queried with.
@@ -993,7 +996,8 @@ class G2PPaymentHubEEManagerCallback(models.Model):
         which also lets such a batch complete the moment its last transfer resolves.
         """
         self.ensure_one()
-        message = str(body.get("message") or "")
+        # "note" in a GovStack batch's status push (BulkPaymentStatusUpdate, PHEE-492), "message" otherwise
+        message = str(body.get("message") or body.get("note") or "")
         vals = {
             "phee_callback_datetime": fields.Datetime.now(),
             "phee_callback_note": message[:2000],

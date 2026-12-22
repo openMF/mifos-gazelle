@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What This Is
 
 Mifos Gazelle is a Kubernetes deployment orchestration tool (v2.0.0) that deploys three Digital Public Goods (DPGs) with a single command:
-- **MifosX** — core banking (Apache Fineract v1.12.0)
+- **MifosX** — core banking (Apache Fineract 1.14.0)
 - **Payment Hub EE (PHEE)** — payment orchestration
 - **Mojaloop vNext Beta1** — payment switch
 
@@ -53,6 +53,8 @@ python src/utils/data-loading/generate-mifos-vnext-data.py
 python src/utils/batch/submit-batch.py
 python src/utils/batch/verify-batches.py
 python src/utils/batch/list-tenants.py
+python src/utils/batch/verify-payment-flows.py   # every payment check, one report (docs/TESTING.md)
+python src/utils/console/gazelle-console.py --open   # optional local web page: consoles, run & check, recent activity
 
 # Kibana
 src/utils/kibana-dashboard-setup.sh
@@ -65,6 +67,7 @@ python src/utils/localdev/localdev.py
 python src/utils/localdev/localdev.py --restart --component <name>   # after rebuilding a JAR
 python src/utils/localdev/localdev.py --rebuild --component operationsui-react   # build the Ops UI dist/ and restore its env-config.js
 python src/utils/localdev/localdev.py --restore --component <name>   # back to the image
+python src/utils/localdev/localdev.py --debug --component <name>     # JVM listens for a debugger on 5005 (--debug-off to stop)
 ```
 Components switched to a local build stay on it across a redeploy: localdev.py saves each one in `src/deployer/operators/paymenthub/config/cr/local/<name>.yaml` (gitignored), and `./run.sh -m deploy` and `src/utils/apply-crs.sh` merge those files over the committed CRs on local clusters (`src/utils/localdev/localdev-overrides.sh`). `--restore` deletes the file; `--status` marks saved components with 💾. To deploy everything from images: `GAZELLE_LOCALDEV_OVERRIDES=false`, or `localdev_overrides = false` under `[kubernetes]` in `config/config.ini`.
 
@@ -113,9 +116,11 @@ Both source `commandline.sh` which sources all other modules and parses CLI flag
 
 All deployment settings live in `config/config.ini` (INI format, parsed with `crudini`). Sections:
 - `[general]` — mode, domain, version, startup timeout, logging
-- `[kubernetes]` — environment type (`local`/`remote`), k3s version, resource minimums
+- `[kubernetes]` — environment type (`local`/`remote`), k3s version, resource minimums, `localdev_overrides`, `debug_ingresses` (off: no Elasticsearch API, credit-bureau, loan-module or message-gateway ingresses; the host list for every component is `src/utils/gazelle-hosts.sh`)
+- `[multinode]` — extra nodes to join (host, SSH user, identity file, role)
 - `[dockerhub]` — optional credentials to raise Docker Hub pull rate limits
-- `[infra]` / `[mifosx]` / `[vnext]` / `[paymenthub]` / `[mastercard-demo]` — per-component `enabled` flag, namespace, repo, branch
+- `[mysql]` — how the data-loading scripts reach Payment Hub's MySQL (service, port-forward port, wait)
+- `[infra]` / `[mifosx]` / `[vnext]` / `[paymenthub]` / `[mastercard-demo]` / `[openg2p]` / `[openspp]` — per-component `enabled` flag, namespace, repo, branch
 
 Config values are loaded into shell variables via `crudini --get`. CLI flags override config file values. `$USER` in the config is expanded to the invoking (non-root) user at runtime.
 
@@ -126,7 +131,7 @@ Config values are loaded into shell variables via `crudini --get`. CLI flags ove
 
 ### Deployment Dependencies
 
-Infrastructure (NGINX, MySQL, Kafka, Redis, MongoDB, Elasticsearch) must be up before any DPG. Deployment order: `infra` → `mifosx` / `paymenthub` / `vnext` (these three are independent of each other).
+Infrastructure (NGINX, PostgreSQL, Keycloak, Kafka, Redis, MongoDB, Elasticsearch) must be up before any DPG. Deployment order: `infra` → `mifosx` / `paymenthub` / `vnext` (these three are independent of each other).
 
 ### Vendored Manifests
 
@@ -138,8 +143,8 @@ At deploy time, `mifosx.sh` and `vnext.sh` copy these into `/tmp/gazelle-deploy/
 
 ### Helm Charts
 
-- `src/deployer/helm/infra/` — Infrastructure umbrella chart (Kafka, Elasticsearch, Redis, MongoDB, MySQL, NGINX)
-- `src/deployer/helm/paymenthub-infra/` — PaymentHub EE infrastructure chart
+- `src/deployer/helm/infra/` — Infrastructure umbrella chart (Kafka with the Redpanda console, Elasticsearch, Redis, MongoDB with mongo-express, PostgreSQL for Fineract, Keycloak); the NGINX ingress controller is installed by `setup-env.sh` (`src/environmentSetup/k8s.sh`)
+- `src/deployer/helm/paymenthub-infra/` — PaymentHub EE infrastructure chart (Zeebe and Operate via camunda-platform, Kafka, Redis, the operations MySQL `operationsmysql`, MinIO)
 
 ### Kubernetes Operators
 

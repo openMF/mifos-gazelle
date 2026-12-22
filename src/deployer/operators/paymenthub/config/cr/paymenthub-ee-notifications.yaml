@@ -14,6 +14,7 @@ spec:
   # gateway API, port 5000 = Camel notification routes; both confirmed via
   # `docker inspect`). 
   image: docker.io/openmf/paymenthub-ee-notifications:dev-517a570
+  imagePullPolicy: IfNotPresent
   containerPort: 5000
   resources:
     limits:

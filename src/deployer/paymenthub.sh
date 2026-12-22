@@ -54,10 +54,14 @@ deploy_ph(){
   create_ingress_secret "$PH_NAMESPACE" \
     "bulk-processor.$GAZELLE_DOMAIN" \
     "sandbox-secret" \
-    "ops.$GAZELLE_DOMAIN,ops-bk.$GAZELLE_DOMAIN,api.$GAZELLE_DOMAIN,*.$GAZELLE_DOMAIN,localhost,paymenthub-ee-connector-channel,paymenthub-ee-connector-channel.$PH_NAMESPACE.svc.cluster.local"
+    "ops.$GAZELLE_DOMAIN,ops-bk.$GAZELLE_DOMAIN,api.$GAZELLE_DOMAIN,*.$GAZELLE_DOMAIN,localhost,paymenthub-ee-connector-channel,paymenthub-ee-connector-channel.$PH_NAMESPACE.svc.cluster.local" || return 1
+
+  create_ams_fineract_secret || return 1
 
   # Step 3 — operator reconciles app component Deployments, Services, Ingresses
   deploy_ph_operator || { log_failed "PaymentHub operator deployment failed"; return 1; }
+
+  deploy_source_bb_stand_in || return 1
 
   # Step 4 — wait for all CRs to reach ready (operator has created K8s resources)
   wait_for_phee_crs_ready
@@ -140,6 +144,40 @@ cleanup_phee_cluster_rbac() {
   done <<< "$resources"
 }
 
+# Function: deploy_source_bb_stand_in
+# Description: Gazelle's source-BB stand-in (GAZ-381): receives batch status pushes
+#   (bulk-processor's X-CallbackURL callback) and vouchers' callbacks (GAZ-400) for the
+#   test scripts, in place of mock-payment-schema's receiver. A single Java file run on
+#   eclipse-temurin:21. A changed file restarts the pod, which only reads it at start.
+deploy_source_bb_stand_in() {
+  local dir="$RUN_DIR/src/deployer/manifests/source-bb"
+  local code_applied
+  log_step "Deploying the source-BB stand-in"
+  code_applied=$(kubectl create configmap gazelle-source-bb-code -n "$PH_NAMESPACE" --from-file="$dir/SourceBbStandIn.java" \
+    --dry-run=client -o yaml | kubectl apply -f -) \
+    && kubectl apply -n "$PH_NAMESPACE" -f "$dir/source-bb-stand-in.yaml" > /dev/null \
+    || { log_failed "deploying the source-BB stand-in"; return 1; }
+  if [[ "$code_applied" == *configured* ]]; then
+    kubectl rollout restart deployment/gazelle-source-bb -n "$PH_NAMESPACE" > /dev/null \
+      || { log_failed "restarting the source-BB stand-in"; return 1; }
+  fi
+  log_ok
+}
+
+# Function: create_ams_fineract_secret
+# Description: The Fineract credentials connector-ams-mifosx uses for every tenant
+#   (GAZ-381: redbank posts to Fineract for on-us payments, so ams has to know all three
+#   tenants). Same defaults as mifosx.sh; FINERACT_USERNAME / FINERACT_PASSWORD override.
+create_ams_fineract_secret() {
+  log_step "Creating the connector-ams-mifosx Fineract secret"
+  kubectl create secret generic paymenthub-ee-connector-ams-mifosx-fineract -n "$PH_NAMESPACE" \
+    --from-literal=username="${FINERACT_USERNAME:-mifos}" \
+    --from-literal=password="${FINERACT_PASSWORD:-password}" \
+    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+    || { log_failed "kubectl apply secret paymenthub-ee-connector-ams-mifosx-fineract"; return 1; }
+  log_ok
+}
+
 #------------------------------------------------------------------------------
 # Function : deploy_ph_infra_helm
 # Description: Deploys PHEE infrastructure services (Zeebe, operationsmysql,
@@ -149,15 +187,22 @@ cleanup_phee_cluster_rbac() {
 deploy_ph_infra_helm() {
   local pheeInfraChartPath="$RUN_DIR/src/deployer/helm/paymenthub-infra"
 
-  log_step "Updating FQDNs in Helm override values"
-  apply_domain_to_file "$PH_VALUES_FILE" "$GAZELLE_DOMAIN"
-  log_ok
+  # The domain goes into a copy in the work dir, so a deploy leaves config/ph_values.yaml unchanged.
+  local ph_values=""
+  if [ -n "$PH_VALUES_FILE" ]; then
+    log_step "Updating FQDNs in Helm override values"
+    mkdir -p "$DEPLOY_WORK_DIR"
+    ph_values="$DEPLOY_WORK_DIR/ph_values.yaml"
+    cp "$PH_VALUES_FILE" "$ph_values"
+    apply_domain_to_file "$ph_values" "$GAZELLE_DOMAIN"
+    log_ok
+  fi
 
   ensure_helm_dependencies "$pheeInfraChartPath"
 
   local helm_cmd=(helm upgrade --install "$PH_INFRA_RELEASE_NAME" "$pheeInfraChartPath" -n "$PH_NAMESPACE" --wait --timeout 1200s)
-  if [ -n "$PH_VALUES_FILE" ]; then
-    helm_cmd+=(-f "$PH_VALUES_FILE")
+  if [ -n "$ph_values" ]; then
+    helm_cmd+=(-f "$ph_values")
   fi
 
   log_step "Helm install ($PH_INFRA_RELEASE_NAME)"
@@ -385,42 +430,6 @@ deploy_bpmns() {
   else
     log_warn "$failed BPMN upload(s) failed. Re-run manually: src/utils/deployBpmn-gazelle.sh"
   fi
-}
-
-#------------------------------------------------------------------------------
-# Function: are_bpmns_loaded
-# Description: Checks if the required number of BPMN diagrams are loaded in Zeebe Operate.
-# Parameters:
-#   $1 - Minimum required number of BPMNs (default: 1)
-# Returns:
-#   0 if the required number of BPMNs are loaded, 1 otherwise.
-#------------------------------------------------------------------------------
-are_bpmns_loaded() {
-  local MIN_REQUIRED=${1:-1}
-  local ES_URL="http://elasticsearch.$GAZELLE_DOMAIN"
-  local INDEX="zeebe-record_process_*"
-
-  local COUNT
-  COUNT=$(curl -s "$ES_URL/$INDEX/_search" \
-      -H 'Content-Type: application/json' \
-      -d '{
-        "size": 0,
-        "query": { "term": { "valueType": "PROCESS" } },
-        "aggs": {
-          "by_bpmn_id": {
-            "composite": {
-              "size": 1000,
-              "sources": [ { "bpmn_id": { "terms": { "field": "value.bpmnProcessId" } } } ]
-            },
-            "aggs": { "latest_version": { "max": { "field": "value.version" } } }
-          }
-        }
-      }' 2>/dev/null | jq -r '.aggregations.by_bpmn_id.buckets | length // 0')
-
-  [[ "$COUNT" =~ ^[0-9]+$ ]] || { log_with_verbose_check "$debug" "$DEBUG" "ES query failed — assuming BPMNs not loaded"; return 1; }
-
-  log_with_verbose_check "$debug" "$DEBUG" "Unique BPMNs already deployed: $COUNT"
-  (( COUNT >= MIN_REQUIRED )) && return 0 || return 1
 }
 
 #------------------------------------------------------------------------------

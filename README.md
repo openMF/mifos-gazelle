@@ -16,7 +16,11 @@ sudo ./setup-env.sh -e local -u $USER   # one-time: k3s, tools, /etc/hosts
 
 See [Deployment Guide](docs/MIFOS-GAZELLE-README.md) for prerequisites and full instructions.
 
-To also deploy OpenG2P (Government-to-Person payments), enable it in `config/config.ini` and run `./run.sh -m deploy -a openg2p`. With the whole stack up, the PBMS UI runs a full G2P bulk disbursement end to end, from beneficiary registry through Payment Hub into MifosX. See [OpenG2P](docs/OPENG2P.md) for details.
+To check that payments work once it's deployed, run `src/utils/batch/verify-payment-flows.py`, or open the optional
+console with `.venv/bin/python src/utils/console/gazelle-console.py --open`. It is a local web page that links every
+deployed console and runs the payment, batch and voucher scripts. See [Checking a Deployment](docs/TESTING.md).
+
+To also deploy OpenG2P (Government-to-Person payments), enable it in `config/config.ini` and run `./run.sh -m deploy -a openg2p`. With the whole stack up, the PBMS UI runs a full G2P bulk disbursement end to end, from beneficiary registry through Payment Hub into MifosX. See [OpenG2P](docs/OpenG2P/OPENG2P.md) for details.
 
 To deploy OpenSPP (social registry, OpenSPP2 / Odoo 19) run `./run.sh -m deploy -a openspp`. It is off by default and pulls its images, so there is nothing to build on amd64. With the whole stack up, `bash demos/openspp/run_demo.sh` runs an agri subsidy end to end, from OpenSPP through Payment Hub into MifosX. See [OpenSPP](docs/OPENSPP.md) for details.
 
@@ -33,6 +37,7 @@ sudo ./setup-env.sh -e local -u $USER
 | Guide | Contents |
 |-------|----------|
 | [Deployment Guide](docs/MIFOS-GAZELLE-README.md) | Install, configure, test end-to-end payments, FAQ |
+| [Checking a Deployment](docs/TESTING.md) | Run every payment-flow check with one command, or from the optional Gazelle console web page; what each check proves and what isn't covered |
 | [Bulk Payment Tools](docs/BULK.md) | Submit/verify G2P batch payments, GovStack mode |
 | [GovStack Architecture](docs/GOVSTACK.md) | G2P bulk disbursement design and troubleshooting |
 | [OpenG2P](docs/OpenG2P/OPENG2P.md) | Deploy OpenG2P G2P payments (commons, PBMS, social-registry, SPAR, g2p-bridge), the step-by-step bulk disbursement demo, and building OpenG2P images |
@@ -54,7 +59,7 @@ sudo ./setup-env.sh -e local -u $USER
 ## Additional Resources
 
 - [Contributing Guidelines](CONTRIBUTING.md)
-- [License Information](LICENSE.md)
+- [License Information](LICENSE)
 - [Architecture](ARCHITECTURE.md)
 - [Mifos Slack for Release](https://mifos.slack.com) — join the `#mifos-gazelle` channel
 - [Mifos Slack for Development](https://mifos.slack.com) — join the `#mifos-gazelle-dev` channel

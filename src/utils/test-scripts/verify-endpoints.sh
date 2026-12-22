@@ -25,9 +25,20 @@ if [[ -z "$GAZELLE_DOMAIN" ]]; then
     exit 1
 fi
 
-PH_NAMESPACE=$(grep '^PH_NAMESPACE' "$CONFIG_INI" | cut -d'=' -f2 | tr -d ' ')
-PH_NAMESPACE="${PH_NAMESPACE:-paymenthub}"
-INFRA_NAMESPACE="${INFRA_NAMESPACE:-infra}"
+# config_value <key> <default>: a key from config.ini (any section)
+config_value() {
+    local v
+    v=$(grep -E "^$1[[:space:]]*=" "$CONFIG_INI" | head -1 | cut -d'=' -f2 | tr -d ' ')
+    echo "${v:-$2}"
+}
+PH_NAMESPACE=$(config_value PH_NAMESPACE paymenthub)
+INFRA_NAMESPACE=$(config_value INFRA_NAMESPACE infra)
+MIFOSX_NAMESPACE=$(config_value MIFOSX_NAMESPACE mifosx)
+VNEXT_NAMESPACE=$(config_value VNEXT_NAMESPACE vnext)
+
+# The ingress host names each component publishes, and debug_ingresses_on (GAZ-271)
+source "$SCRIPT_DIR/../gazelle-hosts.sh"
+debug_ingresses="${debug_ingresses:-$(config_value debug_ingresses false)}"
 
 TIMEOUT=10   # seconds per request
 PASS=0
@@ -106,6 +117,66 @@ check_no_ingress() {
     fi
 }
 
+# check_ingress_hosts <component>
+# The hosts of the ingresses in the component's namespace must be exactly the ones
+# src/utils/gazelle-hosts.sh lists for it (with its debug hosts when debug_ingresses is on):
+# an extra ingress is one nobody decided to publish, and a missing one breaks a user or a script.
+# A component whose namespace doesn't exist isn't deployed, and is skipped.
+check_ingress_hosts() {
+    local component="$1" namespace
+    case "$component" in
+        infra) namespace="$INFRA_NAMESPACE" ;;
+        mifosx) namespace="$MIFOSX_NAMESPACE" ;;
+        paymenthub) namespace="$PH_NAMESPACE" ;;
+        vnext) namespace="$VNEXT_NAMESPACE" ;;
+    esac
+    local label="$component ingresses ($namespace)"
+    if ! kubectl get namespace "$namespace" >/dev/null 2>&1; then
+        printf "  ${YELLOW}[SKIP]${RESET} %-52s not deployed\n" "$label"
+        return
+    fi
+    local expected actual extra missing
+    expected=$(gazelle_component_hosts "$component" | sed "s/\$/.${GAZELLE_DOMAIN}/" | sort -u)
+    actual=$(kubectl get ingress -n "$namespace" \
+        -o jsonpath='{range .items[*]}{range .spec.rules[*]}{.host}{"\n"}{end}{end}' 2>/dev/null | grep . | sort -u)
+    extra=$(comm -13 <(echo "$expected") <(echo "$actual") | tr '\n' ' ')
+    missing=$(comm -23 <(echo "$expected") <(echo "$actual") | tr '\n' ' ')
+    if [[ -z "${extra// }" && -z "${missing// }" ]]; then
+        printf "  ${GREEN}[PASS]${RESET} %-52s %s host(s), as listed\n" "$label" "$(echo "$expected" | grep -c .)"
+        PASS=$((PASS + 1))
+    else
+        printf "  ${RED}[FAIL]${RESET} %-52s ← CRITICAL\n" "$label"
+        [[ -n "${extra// }" ]] && printf "         not in gazelle-hosts.sh: %s\n" "$extra"
+        [[ -n "${missing// }" ]] && printf "         no ingress for: %s\n" "$missing"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+# check_etc_hosts
+# On a machine whose /etc/hosts has the Gazelle block (setup-env.sh on a local cluster),
+# every ingress host must be in it, or the browser and the scripts can't reach that host.
+# Typical cause: debug_ingresses was turned on without running `sudo ./setup-env.sh` again.
+check_etc_hosts() {
+    local label="/etc/hosts has every ingress host"
+    if ! grep -q "^# BEGIN mifos-gazelle" /etc/hosts 2>/dev/null; then
+        printf "  ${YELLOW}[SKIP]${RESET} %-52s no Gazelle block in /etc/hosts\n" "$label"
+        return
+    fi
+    local listed actual missing
+    listed=$(sed -n '/^# BEGIN mifos-gazelle/,/^# END mifos-gazelle/p' /etc/hosts | awk 'NF>=2 {print $2}' | sort -u)
+    actual=$(kubectl get ingress -A \
+        -o jsonpath='{range .items[*]}{range .spec.rules[*]}{.host}{"\n"}{end}{end}' 2>/dev/null \
+        | grep "\.${GAZELLE_DOMAIN}\$" | sort -u)
+    missing=$(comm -13 <(echo "$listed") <(echo "$actual") | tr '\n' ' ')
+    if [[ -z "${missing// }" ]]; then
+        printf "  ${GREEN}[PASS]${RESET} %-52s\n" "$label"
+        PASS=$((PASS + 1))
+    else
+        printf "  ${YELLOW}[WARN]${RESET} %-52s missing: %s(run: sudo ./setup-env.sh)\n" "$label" "$missing"
+        WARN=$((WARN + 1))
+    fi
+}
+
 # report <label> <http_code> <critical: true|false>
 report() {
     local label="$1"
@@ -150,7 +221,9 @@ check_service  "PHEE Zeebe Ops"               "$PH_NAMESPACE" "paymenthub-ee-zee
 
 echo ""
 echo -e "${BLUE}--- Consoles: basic auth (GAZ-387) ---${RESET}"
+if debug_ingresses_on; then
 check_protected "Elasticsearch"               "http://elasticsearch.${GAZELLE_DOMAIN}"
+fi
 check_protected "Kibana"                      "http://kibana.${GAZELLE_DOMAIN}"
 check_protected "Mongo Express"               "http://mongoexpress.${GAZELLE_DOMAIN}"
 check_protected "Redpanda Console"            "http://redpanda-console.${GAZELLE_DOMAIN}"
@@ -165,14 +238,26 @@ check_no_ingress "Connector Bulk"             "$PH_NAMESPACE" paymenthub-ee-conn
 check_no_ingress "AMS Mifos Connector"        "$PH_NAMESPACE" paymenthub-ee-connector-ams-mifosx
 check_no_ingress "Minio S3 API"               "$PH_NAMESPACE" minio
 check_no_ingress "Zeebe Gateway"              "$PH_NAMESPACE" paymenthub-infra-zeebe-gateway
+check_no_ingress "vNext HTTP oracle (/_interop)" "$VNEXT_NAMESPACE" account-lookup-oracle-ingress
+if ! debug_ingresses_on; then
+check_no_ingress "Elasticsearch API (debug)"  "$INFRA_NAMESPACE" infra-elasticsearch
+check_no_ingress "MifosX credit bureau (debug)" "$MIFOSX_NAMESPACE" credit-bureau-ingress
+check_no_ingress "MifosX loan module (debug)" "$MIFOSX_NAMESPACE" loan-module-ingress
+check_no_ingress "MifosX message gateway (debug)" "$MIFOSX_NAMESPACE" message-gateway-ingress
+fi
+
+echo ""
+echo -e "${BLUE}--- Ingress hosts match src/utils/gazelle-hosts.sh (GAZ-271) ---${RESET}"
+for component in infra mifosx paymenthub vnext; do
+    check_ingress_hosts "$component"
+done
+check_etc_hosts
 
 echo ""
 echo -e "${BLUE}--- Informational (reported but do not block CI) ---${RESET}"
 check_endpoint "PHEE Bulk Processor"          "https://bulk-processor.${GAZELLE_DOMAIN}"                  false
 # Not critical: OpenSPP is optional and off by default, so it is often not deployed.
 check_endpoint "OpenSPP"                      "https://openspp.${GAZELLE_DOMAIN}/web/login"               false
-check_endpoint "PHEE Mojaloop Connector"      "https://mojaloop.${GAZELLE_DOMAIN}"                        false
-check_endpoint "PHEE Channel GSMA"            "https://channel-gsma.${GAZELLE_DOMAIN}"                    false
 check_endpoint "vNext FSPIOP API"             "http://fspiop.${GAZELLE_DOMAIN}"                           false
 
 echo ""

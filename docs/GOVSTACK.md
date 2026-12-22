@@ -5,7 +5,7 @@
 This document explains the GovStack Government-to-Person (G2P) bulk disbursement architecture as implemented in mifos-gazelle, based on the official GovStack specification and the actual codebase implementation.
 
 **Key References:**
-- GovStack Spec: `/home/tdaly/my-mac-dir/tmp/bulk-disburesement.pdf`
+- GovStack Spec: [Payments Building Block, bulk disbursement](https://govstack.gitbook.io/bb-payments)
 - Implementation: Payment Hub EE (PHEE) components in this repository
 
 ---
@@ -99,6 +99,10 @@ According to the official GovStack spec (pages 9-13), the architecture for G2P b
 
 ## Understanding Payment Modes and Tenants
 
+> **Changed (GAZ-381):** closed-loop now means **on-us**. A payment to a customer of the payer's own bank is one
+> transfer in that bank's Fineract; redbank is the closed-loop bank that pays only its own customers. Gazelle no
+> longer deploys mock-payment-schema or its `minimal_mock_*` workflows (GAZ-392). See [ON-US.md](ON-US.md).
+
 ### Tenant Architecture
 
 In mifos-gazelle, we configure three tenant roles:
@@ -106,8 +110,8 @@ In mifos-gazelle, we configure three tenant roles:
 | Tenant | Role | Database | Use Case |
 |--------|------|----------|----------|
 | **greenbank** | Payer (Mojaloop) | greenbank schema | Government/payer using Mojaloop switch |
-| **redbank** | Payer (Closedloop) | redbank schema | Government/payer using direct transfers |
-| **bluebank** | Payee FSP | bluebank schema | Beneficiary financial institution |
+| **redbank** | Payer (closed-loop: pays only its own customers, on-us) | redbank schema | Government/payer whose beneficiaries bank with it |
+| **bluebank** | Payee FSP (also pays, through PayerFundTransfer) | bluebank schema | Beneficiary financial institution |
 
 **Key Point:** The tenant you specify when submitting a batch (`--tenant`) determines which **payer** workflows are used, not the switch type.
 
@@ -117,7 +121,7 @@ The `payment_mode` column in the batch CSV determines the **routing mechanism**:
 
 | Payment Mode | Routing | Switch Involved? | Use Case |
 |--------------|---------|------------------|----------|
-| `CLOSEDLOOP` | Direct connector-bulk → connector-channel | NO | Internal transfers, same Payment Hub instance |
+| `CLOSEDLOOP` | Deprecated alias of `MOJALOOP`: each row goes to the payer bank's flow, which pays its own customers on-us | Only for payees at another bank | Batches whose payees bank with the payer |
 | `MOJALOOP` | Via Mojaloop vNext switch | YES | Inter-FSP transfers via Mojaloop |
 | `GSMA` | Via GSMA mobile money connector | Depends | Mobile money providers — **not yet implemented in Mifos Gazelle v2.0.0 / PHEE mifos-v2.0.0** |
 
@@ -129,7 +133,7 @@ The `payment_mode` column in the batch CSV determines the **routing mechanism**:
 
 ### How Payment Mode Affects Routing
 
-**Location:** [paymenthub-ee-connector-bulk/.../BatchTransferWorker.java:123-139](../paymenthub-ee-connector-bulk/src/main/java/org/mifos/connector/phee/zeebe/workers/implementation/BatchTransferWorker.java#L123-L139)
+**Location:** [paymenthub-ee-connector-bulk/.../BatchTransferWorker.java:123-139](https://github.com/openMF/paymenthub-ee-connector-bulk/blob/dev/src/main/java/org/mifos/connector/phee/zeebe/workers/implementation/BatchTransferWorker.java)
 
 ```java
 if("closedloop".equalsIgnoreCase(paymentMode)){
@@ -194,7 +198,6 @@ bpmns:
   tenants:
     - id: "greenbank"
       flows:
-        payment-transfer: "minimal_mock_fund_transfer-{dfspid}"
         batch-transactions: "bulk_processor-{dfspid}"              # Standard (no --govstack)
         batch-transactions-govstack: "bulk_processor_account_lookup-{dfspid}"  # GovStack (--govstack)
 ```
@@ -215,9 +218,9 @@ Both keys are already present in the current configuration — no change is need
 
 | `--govstack` | `payment_mode` | `--tenant` | Bulk Workflow | Payment Workflow | Use Case |
 |-------------|--------------|-----------|--------------|----------------|---------|
-| NO | CLOSEDLOOP | redbank | bulk_processor | minimal_mock_fund_transfer | Simple testing |
+| NO | CLOSEDLOOP | redbank | bulk_processor | PayerFundTransfer (on-us) | redbank paying its own customers |
 | NO | MOJALOOP | greenbank | bulk_processor | PayerFundTransfer | Multi-FSP via switch |
-| YES | CLOSEDLOOP | redbank | bulk_processor_account_lookup | minimal_mock_fund_transfer | G2P validation, no switch |
+| YES | CLOSEDLOOP | redbank | bulk_processor_account_lookup | PayerFundTransfer (on-us) | G2P validation, payees at the payer bank, no switch |
 | **YES** | **MOJALOOP** | **greenbank** | **bulk_processor_account_lookup** | **PayerFundTransfer** | **TRUE GOVSTACK — recommended** |
 
 ---
@@ -228,7 +231,7 @@ In GovStack mode with `X-Program-ID` header, the payer bank account is looked up
 
 ### Configuration
 
-**File:** `paymenthub-ee-bulk-processor/src/main/resources/application.yaml`
+**File:** `paymenthub-ee-bulk-processor/src/main/resources/application.yaml` (the defaults). Gazelle sets its own values as `BUDGETACCOUNT_REGISTERINGINSTITUTIONS_0_*` environment variables in `src/deployer/operators/paymenthub/config/cr/paymenthub-ee-bulk-processor.yaml`; change them there, apply with `src/utils/apply-crs.sh`, and the operator restarts bulk-processor.
 
 ```yaml
 budget-account:
@@ -277,9 +280,8 @@ The current configuration uses `identifierType: "MSISDN"`, so `identifierValue` 
 
 **Via database:**
 ```bash
-kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword \
-  -D mifostenant-greenbank \
-  -e "SELECT id, mobile_no, display_name FROM m_client LIMIT 10;"
+kubectl exec -n infra postgres-0 -- sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d greenbank \
+  -c "SELECT id, mobile_no, display_name FROM m_client LIMIT 10;"'
 ```
 
 ### CSV Format
@@ -342,7 +344,7 @@ See `src/utils/batch/bulk-gazelle-mojaloop-4.csv` and `src/utils/batch/bulk-gaze
 
 ### 2. Batch De-bulking (GovStack Requirement)
 
-**Location:** [paymenthub-ee-bulk-processor/.../SplittingRoute.java:74-109](../paymenthub-ee-bulk-processor/src/main/java/org/mifos/processor/bulk/camel/routes/SplittingRoute.java#L74-L109)
+**Location:** [paymenthub-ee-bulk-processor/.../SplittingRoute.java:74-109](https://github.com/openMF/paymenthub-ee-bulk-processor/blob/dev/src/main/java/org/mifos/processor/bulk/camel/routes/SplittingRoute.java)
 
 **How it works:**
 - Original batch: 10 transactions to 3 different FSPs
@@ -409,22 +411,27 @@ For standard (non-hostPath) deployments, tenant configuration is managed entirel
 # Greenbank — Payer using Mojaloop switch
 bpmns.tenants[0].id=greenbank
 bpmns.tenants[0].flows.payment-transfer=PayerFundTransfer-{dfspid}
-bpmns.tenants[0].flows.outbound-transfer-request=minimal_mock_transfer_request-{dfspid}
 bpmns.tenants[0].flows.batch-transactions=bulk_processor-{dfspid}
 bpmns.tenants[0].flows.batch-transactions-govstack=bulk_processor_account_lookup-{dfspid}
 
-# Redbank — Payer using closedloop
+# Redbank — Payer, and the closed-loop bank: pays its own customers on-us
 bpmns.tenants[1].id=redbank
-bpmns.tenants[1].flows.payment-transfer=minimal_mock_fund_transfer-{dfspid}
-bpmns.tenants[1].flows.outbound-transfer-request=minimal_mock_transfer_request-{dfspid}
+bpmns.tenants[1].flows.payment-transfer=PayerFundTransfer-{dfspid}
 bpmns.tenants[1].flows.batch-transactions=bulk_processor-{dfspid}
 bpmns.tenants[1].flows.batch-transactions-govstack=bulk_processor_account_lookup-{dfspid}
 
 # Bluebank — Payee FSP
 bpmns.tenants[2].id=bluebank
-bpmns.tenants[2].flows.payment-transfer=minimal_mock_fund_transfer-{dfspid}
+bpmns.tenants[2].flows.payment-transfer=PayerFundTransfer-{dfspid}
 bpmns.tenants[2].flows.batch-transactions=bulk_processor-{dfspid}
 ```
+
+connector-channel takes its `payment-transfer` flows from `SPRING_APPLICATION_JSON` in its CR
+(`paymenthub-ee-connector-channel.yaml`), which replaces the whole tenant list: every tenant runs
+`PayerFundTransfer-{dfspid}`. Request-to-pay (`/channel/collection`, `/channel/transactionRequest`) keeps
+its existing mapping for greenbank and redbank, `minimal_mock_transfer_request-{dfspid}`, and isn't tested on
+Gazelle 2.1.0. That flow's payment steps run on mock-payment-schema, which Gazelle no longer deploys, so a
+request starts but doesn't finish.
 
 To add a new tenant or change a workflow mapping, edit `00-configmap.yaml` and re-apply the CRs:
 ```bash
@@ -454,7 +461,6 @@ bpmns:
   tenants:
     - id: "greenbank"
       flows:
-        payment-transfer: "minimal_mock_fund_transfer-{dfspid}"
         batch-transactions: "bulk_processor-{dfspid}"                          # Standard
         batch-transactions-govstack: "bulk_processor_account_lookup-{dfspid}" # GovStack
     - id: "greenbank-mastercard"
@@ -463,7 +469,6 @@ bpmns:
         batch-transactions: "bulk_processor_account_lookup-{dfspid}"
     - id: "redbank"
       flows:
-        payment-transfer: "minimal_mock_fund_transfer-{dfspid}"
         batch-transactions: "bulk_processor-{dfspid}"                          # Standard
         batch-transactions-govstack: "bulk_processor_account_lookup-{dfspid}" # GovStack
     - id: "bluebank"
@@ -471,9 +476,12 @@ bpmns:
         batch-transactions: "bulk_processor-{dfspid}"
 ```
 
+bulk-processor reads only the batch flows; it doesn't start `payment-transfer` itself.
+
 ### Connector-Channel Configuration
 
-**File:** `paymenthub-ee-connector-channel/src/main/resources/application.yml`
+Gazelle sets connector-channel's flows in its CR, not in the jar: `SPRING_APPLICATION_JSON` in
+`paymenthub-ee-connector-channel.yaml` replaces the default tenant list, so this works the same with a local jar.
 
 ```yaml
 bpmns:
@@ -481,16 +489,16 @@ bpmns:
     - id: "greenbank"
       flows:
         payment-transfer: "PayerFundTransfer-{dfspid}"
-        outbound-transfer-request: "{ps}_flow_{ams}-{dfspid}"
-    - id: "redbank"
-      flows:
-        payment-transfer: "minimal_mock_fund_transfer-{dfspid}"
-        outbound-transfer-request: "minimal_mock_transfer_request-{dfspid}"
     - id: "bluebank"
       flows:
-        payment-transfer: "minimal_mock_fund_transfer-{dfspid}"
-        outbound-transfer-request: "minimal_mock_transfer_request-{dfspid}"
+        payment-transfer: "PayerFundTransfer-{dfspid}"
+    - id: "redbank"
+      flows:
+        payment-transfer: "PayerFundTransfer-{dfspid}"
 ```
+
+connector-channel's own `application.yml` still maps redbank and bluebank to Payment Hub's `minimal_mock_*`
+flows; Gazelle's CR overrides them.
 
 **Key Point:** The `payment-transfer` workflow is determined by the **payer tenant**, not the `payment_mode` in the CSV.
 
@@ -498,14 +506,16 @@ bpmns:
 ```java
 String tenantId = exchange.getIn().getHeader("Platform-TenantId", String.class);
 // tenantId="greenbank" → "PayerFundTransfer-greenbank"
-// tenantId="redbank" → "minimal_mock_fund_transfer-redbank"
+// tenantId="redbank" → "PayerFundTransfer-redbank"
 ```
 
-### Helm Template Configuration
+### Where to change it
 
-See [Primary Configuration: Helm Chart Properties Files](#primary-configuration-helm-chart-properties-files) above. For standard deployments, `repos/ph_template/helm/gazelle/config/application-tenants.properties` is the single file to edit — no JAR rebuild required.
+See [Primary Configuration: Operator ConfigMap](#primary-configuration-operator-configmap) above. For standard deployments, `src/deployer/operators/paymenthub/config/cr/00-configmap.yaml` is the single file to edit. Apply it with `src/utils/apply-crs.sh`, then restart the components whose settings changed (they read it at start-up); no JAR rebuild is needed.
 
-### Applying Configuration Changes (hostPath Mounts)
+### Applying Configuration Changes (local builds)
+
+Only when you change a component's own `application.yaml` defaults and run it from a local JAR ([LOCALDEV.md](LOCALDEV.md)). Settings Gazelle sets in the CRs need only the step above.
 
 ```bash
 # 1. Edit source YAML files
@@ -513,12 +523,12 @@ nano ~/paymenthub-ee-bulk-processor/src/main/resources/application.yaml
 nano ~/paymenthub-ee-connector-channel/src/main/resources/application.yml
 
 # 2. Rebuild JARs
-cd ~/paymenthub-ee-bulk-processor && ./gradlew clean build -x test
-cd ~/paymenthub-ee-connector-channel && ./gradlew clean build -x test
+cd ~/paymenthub-ee-bulk-processor && ./gradlew bootJar
+cd ~/paymenthub-ee-connector-channel && ./gradlew bootJar
 
-# 3. Restart pods
-kubectl delete pod -n paymenthub -l app=paymenthub-ee-bulk-processor
-kubectl delete pod -n paymenthub -l app=paymenthub-ee-connector-channel
+# 3. Restart them on the new JARs
+python src/utils/localdev/localdev.py --restart --component bulk-processor
+python src/utils/localdev/localdev.py --restart --component channel
 ```
 
 ConfigMap updates alone do NOT work with hostPath mounts.
@@ -539,16 +549,11 @@ ConfigMap updates alone do NOT work with hostPath mounts.
 5. Send transfer request — POST to Mojaloop switch `/transfers`
 6. Payer Book Funds — Commit/rollback based on response
 
-### minimal_mock_fund_transfer-{dfspid} (Development/Closedloop)
+### On-us payments (closed loop)
 
-**Used by:** redbank tenant (payer), bluebank tenant (payee)
-
-**Flow:**
-1. mockPayeeLookup — Simulate party lookup
-2. mockInitiateTransfer — Simulate transfer (no actual Fineract call)
-3. mockPayeeAccountStatus — Return success
-
-**Purpose:** Development/testing without full Fineract integration.
+`PayerFundTransfer` pays a payee at the payer's own bank on-us first, as one transfer in that bank's Fineract;
+redbank's closed-loop batch rows are handed to redbank and paid the same way. See [ON-US.md](ON-US.md). The
+`minimal_mock_fund_transfer` workflow, which only simulated a transfer, is no longer deployed (GAZ-392).
 
 ---
 
@@ -593,7 +598,7 @@ ConfigMap updates alone do NOT work with hostPath mounts.
   --tenant greenbank
 ```
 
-### Option 2: GovStack Mode with Mojaloop (Production-Ready)
+### Option 2: GovStack Mode with Mojaloop
 
 **Prerequisites:**
 ```bash
@@ -601,12 +606,12 @@ ConfigMap updates alone do NOT work with hostPath mounts.
 ./src/utils/data-loading/generate-mifos-vnext-data.py --regenerate
 
 # Verify registrations
-kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword identity_account_mapper -e \
+kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" identity_account_mapper -e \
   "SELECT id.payee_identity, pmd.institution_code
    FROM identity_details id
    JOIN payment_modality_details pmd ON id.payment_modality_id = pmd.id
-   WHERE id.registering_institution_id = 'greenbank'
-   LIMIT 5"
+   WHERE id.registering_institution_id = \"greenbank\"
+   LIMIT 5"'
 ```
 
 **No configuration change needed** — greenbank already has `batch-transactions-govstack: "bulk_processor_account_lookup-{dfspid}"` in `~/paymenthub-ee-bulk-processor/src/main/resources/application.yaml`. The `--govstack` flag in `submit-batch.py` automatically routes to this workflow via the `X-Registering-Institution-ID` header.
@@ -663,14 +668,16 @@ No configuration change needed — redbank already has `batch-transactions-govst
 ### Diagnostic Commands
 
 ```bash
-# Check batch status
-kubectl exec -n paymenthub operationsmysql-0 -- mysql -uroot -pmysql operations_app -e \
-  "SELECT batch_id, total, successful, failed, ongoing FROM batch ORDER BY id DESC LIMIT 3"
+# Check batch status (each tenant has its own database: greenbank, bluebank, redbank)
+kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" greenbank -e \
+  "SELECT BATCH_ID, TOTAL_TRANSACTIONS, COMPLETED, FAILED, ONGOING, STATUS FROM batches ORDER BY ID DESC LIMIT 3"'
 
 # Check transfer details with FSP mapping
-kubectl exec -n paymenthub operationsmysql-0 -- mysql -uroot -pmysql operations_app -e \
-  "SELECT id, batch_id, payee_identifier, payee_dfsp_id, status
-   FROM transfers ORDER BY id DESC LIMIT 5"
+kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" greenbank -e \
+  "SELECT ID, BATCH_ID, PAYEE_PARTY_ID, PAYEE_DFSP_ID, STATUS
+   FROM transfers ORDER BY ID DESC LIMIT 5"'
+
+# Or the console's Recent activity tab (docs/TESTING.md)
 
 # Check bulk-processor logs for de-bulking
 kubectl logs -n paymenthub -l app=paymenthub-ee-bulk-processor --tail=100 | grep -i splitting
@@ -682,8 +689,8 @@ kubectl logs -n paymenthub -l app=paymenthub-ee-connector-channel --tail=100 | g
 kubectl logs -n paymenthub -l app=paymenthub-ee-account-mapper --tail=50
 
 # Verify identity mapper has entries for your institution
-kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword identity_account_mapper -e \
-  "SELECT COUNT(*) FROM identity_details WHERE registering_institution_id = 'greenbank'"
+kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" identity_account_mapper -e \
+  "SELECT COUNT(*) FROM identity_details WHERE registering_institution_id = \"greenbank\""'
 ```
 
 ### Common Issues
@@ -704,21 +711,20 @@ kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword identity_account_mappe
 | "Process definition not found" (412 error) | Tenant missing from `bpmns.tenants[]` in bulk-processor | Add tenant to `~/paymenthub-ee-bulk-processor/src/main/resources/application.yaml`, rebuild JAR |
 | PARTY_NOT_FOUND errors | Tenant missing from channel-connector config | Add tenant to `~/paymenthub-ee-connector-channel/src/main/resources/application.yml`, rebuild JAR |
 | Wrong workflow triggered despite correct tenant | Hardcoded `debulkingDfspid` in payment-mode config | Remove `debulkingDfspid` from CLOSEDLOOP payment-mode in bulk-processor application.yaml |
-| Changes not taking effect | Using hostPath mounts | Rebuild JAR files and restart pods after config changes |
+| Changes not taking effect | Component runs a local JAR | Rebuild the JAR and `localdev.py --restart --component <name>` |
 | Payer account wrong after config change | Pod not restarted | `kubectl delete pod -n paymenthub -l app=paymenthub-ee-bulk-processor` |
 
 ### Verifying Payer Configuration
 
 ```bash
 # Check which clients are in each tenant's Fineract
-curl -s -u mifos:password -H "Fineract-Platform-TenantId: greenbank" \
-  "http://mifos.mifos.gazelle.localhost/fineract-provider/api/v1/clients?limit=1" | \
+curl -sk -u mifos:password -H "Fineract-Platform-TenantId: greenbank" \
+  "https://mifos.mifos.gazelle.test/fineract-provider/api/v1/clients?limit=1" | \
   jq '.pageItems[0].mobileNo'
 
 # List Fineract savings accounts for payer account lookup
-kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword \
-  -D mifostenant-greenbank \
-  -e "SELECT id, account_no, display_name FROM m_savings_account LIMIT 10;"
+kubectl exec -n infra postgres-0 -- sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -d greenbank \
+  -c "SELECT id, account_no, client_id FROM m_savings_account LIMIT 10;"'
 ```
 
 ---
@@ -738,8 +744,8 @@ kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword \
    - `--govstack` in `submit-batch.py` sends these headers
 
 3. **Three Tenant Roles:**
-   - **greenbank** = Mojaloop payer — connector-channel uses `PayerFundTransfer` (routes via vNext switch); bulk-processor uses `minimal_mock_fund_transfer` for individual transfer simulation
-   - **redbank** = Closedloop payer — both components use `minimal_mock_fund_transfer`
+   - **greenbank** = Mojaloop payer — connector-channel uses `PayerFundTransfer` (routes via vNext switch)
+   - **redbank** = closed-loop payer — pays only its own customers, on-us, through `PayerFundTransfer` ([ON-US.md](ON-US.md))
    - **bluebank** = Payee FSP (receives funds)
 
 4. **Payer and Payee have different sources:**
@@ -779,14 +785,14 @@ kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword \
 ### Configuration
 - Bulk-processor workflows + budget-account: `paymenthub-ee-bulk-processor/src/main/resources/application.yaml`
 - Connector-channel tenants: `paymenthub-ee-connector-channel/src/main/resources/application.yml`
-- Helm template tenants: `repos/ph_template/helm/gazelle/config/application-tenants.properties`
+- Gazelle's settings for every component: `src/deployer/operators/paymenthub/config/cr/` (`00-configmap.yaml` and one CR per component)
 - Connector-mojaloop switch config: `paymenthub-ee-connector-mojaloop/src/main/resources/application.yml:40`
 
 ### BPMN Workflows
 - GovStack batch: `orchestration/feel/bulk_processor_account_lookup-DFSPID.bpmn`
 - Standard batch: `orchestration/feel/bulk_processor-DFSPID.bpmn`
-- Mojaloop transfer: `repos/phlabs/orchestration/feel/PayerFundTransfer-DFSPID.bpmn`
-- Closedloop transfer: `orchestration/feel/minimal_mock_fund_transfer-DFSPID.bpmn`
+- Mojaloop transfer: `orchestration/feel/PayerFundTransfer-DFSPID.bpmn`
+- On-us transfer: `PayerFundTransfer` pays on-us first ([ON-US.md](ON-US.md))
 
 ### Code
 - GovStack header processing + payer config lookup: `paymenthub-ee-bulk-processor/.../ProcessorStartRouteService.java:140-213`

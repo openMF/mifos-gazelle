@@ -14,7 +14,8 @@
 - [What to Do Next](#what-to-do-next)
   - [Deployed Web Consoles](#deployed-web-consoles)
   - [Test a Payment](#execute-a-transfer-from-greenbank-to-bluebank)
-  - [Test Bulk Processing](#bulk-processing)
+  - [Check every payment flow](TESTING.md)
+  - [Test Bulk Processing](BULK.md)
 - [Application Deployment Modes](#application-deployment-modes)
 - [Payment Hub EE Architecture](#payment-hub-ee-architecture)
 - [Cleanup](#cleanup)
@@ -25,7 +26,7 @@
 - [Development Status](#development-status)
 - [Known Issues](#known-issues)
 - [FAQ](#faq)
-- [Version Information](#version-information)
+- [Release Notes and Versions](RELEASE-NOTES.md)
 
 ---
 
@@ -162,7 +163,7 @@ Once `kubectl get pods -A` or `~/local/bin/k9s` shows all pods running:
 
 | Console | URL | Login |
 |---------|-----|-------|
-| Operations Web | https://ops.mifos.gazelle.test | — |
+| Operations Web | https://ops.mifos.gazelle.test | mifos / password (select tenant: `greenbank`, `bluebank` or `redbank`) |
 | Zeebe Operate (BPMN monitor) | https://zeebe-operate.mifos.gazelle.test | console login*, then demo / demo |
 | MinIO Console (object storage) | https://minio-console.mifos.gazelle.test | console login*, then root / password |
 | Kibana (payment dashboards) | https://kibana.mifos.gazelle.test | console login* |
@@ -175,7 +176,7 @@ Once `kubectl get pods -A` or `~/local/bin/k9s` shows all pods running:
 | Redpanda Console (Kafka UI) | https://redpanda-console.mifos.gazelle.test | console login* |
 | Mongo Express (MongoDB browser) | https://mongoexpress.mifos.gazelle.test | console login* |
 
-\* **Console login.** The consoles that show payment data, or can change it, sit behind a browser login (NGINX basic auth), so they aren't open to anyone who can reach the cluster's ingress. That covers Zeebe Operate, MinIO, Kibana, Elasticsearch, Redpanda and Mongo Express. The user is `console_username` in `config/config.ini` (`admin`). The password is `console_password`; when it's empty, one is generated on the first deploy. Read it with:
+\* **Console login.** The consoles that show payment data, or can change it, sit behind a browser login (NGINX basic auth), so they aren't open to anyone who can reach the cluster's ingress. That covers Zeebe Operate, MinIO, Kibana, Redpanda and Mongo Express, and Elasticsearch when its debug ingress is on. The user is `console_username` in `config/config.ini` (`admin`). The password is `console_password`; when it's empty, one is generated on the first deploy. Read it with:
 
 ```bash
 kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.password}' | base64 -d
@@ -209,10 +210,15 @@ To view the resulting transaction history across all tenants:
 ```
 
 **Observe the results:**
-- **Zeebe Operate** at https://zeebe-operate.mifos.gazelle.test (login: demo/demo) → Dashboard → PayerFundTransfer-greenbank → see the BPMN execution path (blue line)
-- **Payment Hub Operations Web** at https://ops.mifos.gazelle.test → paymenthub → transfers
+- **Zeebe Operate** at https://zeebe-operate.mifos.gazelle.test (console login, then demo/demo) → Dashboard → PayerFundTransfer-greenbank → see the BPMN execution path (blue line)
+- **Payment Hub Operations Web** at https://ops.mifos.gazelle.test (login: mifos/password, tenant greenbank) → transfers
 - **vNext Admin UI** at https://vnextadmin.mifos.gazelle.test (login: admin/superMegaPass) → quotes and transfers
 - **MifosX** at https://mifos.mifos.gazelle.test (login: mifos/password, tenant: greenbank or bluebank) → institution → clients → account → transactions (payer starts at $5000). See [known issues](#known-issues) for workarounds if issues with login
+
+`./src/utils/make-payment.sh -v` checks both accounts after the payment. To check every payment flow at once
+(single payments, batches, GovStack, vouchers), run `src/utils/batch/verify-payment-flows.py`. The optional Gazelle
+console runs the same scripts from a web page and shows payments as they happen. Both are described in
+[Checking a Deployment](TESTING.md).
 
 
 ---
@@ -266,46 +272,50 @@ Add the following to your **local** `/etc/hosts` (or Windows `C:\Windows\System3
 ### MifosX
 
 ```
-# Linux/macOS
-<VM-IP> fineract.mifos.gazelle.test mifos.mifos.gazelle.test
-
-# Windows (one per line)
 <VM-IP> mifos.mifos.gazelle.test
-<VM-IP> fineract.mifos.gazelle.test
+<VM-IP> workflow.mifos.gazelle.test
 ```
 
-Login at https://mifos.mifos.gazelle.test with user `mifos` / password `password`. Select tenant: `default`, `greenbank`, or `bluebank`.
+Login at https://mifos.mifos.gazelle.test with user `mifos` / password `password`. Select tenant: `default`, `greenbank`, `bluebank` or `redbank`.
 
 For the MifosX components Gazelle deploys — Fineract, the web app, reporting, the workflow engine and credit bureau integration — and how to use each, see [MIFOSX.md](MIFOSX.md).
 
-### vNext
+### vNext and the infrastructure consoles
 
 ```
-# Linux/macOS
-<VM-IP> vnextadmin.mifos.gazelle.test elasticsearch.mifos.gazelle.test kibana.mifos.gazelle.test mongoexpress.mifos.gazelle.test fspiop.mifos.gazelle.test bluebank.mifos.gazelle.test greenbank.mifos.gazelle.test redpanda-console.mifos.gazelle.test
-
-# Windows (one per line)
 <VM-IP> vnextadmin.mifos.gazelle.test
-<VM-IP> elasticsearch.mifos.gazelle.test
+<VM-IP> fspiop.mifos.gazelle.test
 <VM-IP> kibana.mifos.gazelle.test
 <VM-IP> mongoexpress.mifos.gazelle.test
-<VM-IP> fspiop.mifos.gazelle.test
-<VM-IP> bluebank.mifos.gazelle.test
-<VM-IP> greenbank.mifos.gazelle.test
 <VM-IP> redpanda-console.mifos.gazelle.test
 ```
 
 ### Payment Hub EE
 
 ```
-# Linux/macOS
-<VM-IP> ops.mifos.gazelle.test minio-console.mifos.gazelle.test zeebe-operate.mifos.gazelle.test
-
-# Windows (one per line)
 <VM-IP> ops.mifos.gazelle.test
+<VM-IP> ops-bk.mifos.gazelle.test
+<VM-IP> keycloak-ops.mifos.gazelle.test
 <VM-IP> minio-console.mifos.gazelle.test
 <VM-IP> zeebe-operate.mifos.gazelle.test
+<VM-IP> bulk-processor.mifos.gazelle.test
+<VM-IP> channel.mifos.gazelle.test
 ```
+
+The Operations Web UI (`ops`) needs `ops-bk` (its API) and `keycloak-ops` (its login) as well. One host per line works on Linux, macOS and Windows. On a local cluster `setup-env.sh` writes these names, plus the names of the optional components (OpenSPP, OpenG2P). The list lives in `src/utils/gazelle-hosts.sh`.
+
+### Debug ingresses (off by default)
+
+A default deploy publishes only the hosts above (GAZ-271). Four more ingresses are off, because nothing outside the cluster needs them: the raw Elasticsearch API and the MifosX credit-bureau, loan-module and message-gateway APIs. Elasticsearch itself is always deployed. Kibana, Operate and the importers reach it inside the cluster. To publish these ingresses, set `debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, run `sudo ./setup-env.sh` (it adds the names below to `/etc/hosts` on a local cluster), and redeploy:
+
+```
+<VM-IP> elasticsearch.mifos.gazelle.test
+<VM-IP> credit-bureau.mifos.gazelle.test
+<VM-IP> loan-module.mifos.gazelle.test
+<VM-IP> message-gateway.mifos.gazelle.test
+```
+
+Without them, reach a service with `kubectl port-forward`; the `src/utils/demo-*.sh` scripts do that for the MifosX modules.
 
 ---
 
@@ -320,7 +330,7 @@ export KIBANA_URL=https://kibana.mifos.gazelle.test
 ./src/utils/kibana-dashboard-setup.sh
 ```
 
-The script imports objects from `repos/ph_template/Kibana Visualisations/` in the correct order: index patterns → searches → visualizations → lenses → dashboards. It reports a success/failure count on completion.
+The script imports objects from `src/utils/kibana-dashboards/` in the correct order: index patterns → searches → visualizations → lenses → dashboards. It reports a success/failure count on completion.
 
 Access Kibana at https://kibana.mifos.gazelle.test (add to `/etc/hosts` as shown in [vNext Host Configuration](#vnext)).
 
@@ -382,7 +392,7 @@ Mifos Gazelle deploys four default tenants: `default`, `greenbank`, `bluebank` a
 
 ## Known Issues
 
-- Helm tests (`helm test phee`) have not been updated to reflect the latest Payment Hub EE changes — WIP, expect failures.
+- The Payment Hub EE Helm tests (`helm test`) no longer apply: the components are deployed by the operator. Check a deployment with `src/utils/batch/verify-payment-flows.py` instead ([TESTING.md](TESTING.md)).
 - Docker Hub rate limits (100 pulls/6 hrs per IP for anonymous users) can cause image pull failures — set credentials in `config/config.ini` under `[dockerhub]` to authenticate. See [FAQ](#docker-hub-rate-limit-errors-during-deployment).
 - On 16GB systems, occasional pod OOM events require a pod restart or re-run
 - Kubernetes Single-node only in Local Mode (no technical barrier; just not yet tested multi-node)
@@ -390,7 +400,7 @@ Mifos Gazelle deploys four default tenants: `default`, `greenbank`, `bluebank` a
 - Postman collections not yet fully adapted to Gazelle environment
 - Some issues on older Intel/Opteron hardware with nginx, MongoDB, and ElasticSearch
 - **Security:** the deployment is not hardened — use for dev/test/demo only
-- **MifosX Web-app**  requires to be called in https:// in chrome firefox or safari otherwise login will not work and username/password issue will be highlighted [issue](https://mifosforge.jira.com/browse/GAZ-260).  The first time you go to the https://mifos.mifos.gazelle.test you will get a security warning you will need to accept the risk. Then when you try to login it will be accepted. [workaround instructions](./mifosx_workaround/web-app_workaround.md)
+- **MifosX Web-app login needs a one-time certificate acceptance** ([GAZ-260](https://mifosforge.jira.com/browse/GAZ-260)). The web-app always calls Fineract at `https://mifos.mifos.gazelle.test`, whether the page itself is opened over http or https, and the ingress serves NGINX's self-signed certificate. Until the browser has accepted that certificate it drops those calls, and the web-app reports a wrong username or password. Open `https://mifos.mifos.gazelle.test` once, accept the security warning, then log in with mifos/password. Steps and videos for Safari, Chrome and Firefox: [workaround instructions](./mifosx_workaround/web-app_workaround.md).
 - MifosX Web-app Edge and other browsers have not been tested.
 
 ---
@@ -403,7 +413,7 @@ MifosX runs Liquibase database migrations on first boot, which can take several 
 
 ```ini
 [general]
-startup_timeout = 600   # default — modern hardware
+startup_timeout = 1200  # default — modern hardware
 startup_timeout = 1800  # Raspberry Pi or slow disks
 ```
 
@@ -440,8 +450,9 @@ This is expected. During batch processing, individual transfer records pass thro
 
 The database is always the authoritative source:
 ```bash
-kubectl exec -n paymenthub operationsmysql-0 -- env MYSQL_PWD=ethieTieCh8ahv mysql -uroot tenants \
-  -e "SELECT batch_id, total_transactions, completed, status FROM batches ORDER BY id DESC LIMIT 5\G"
+# each tenant has its own database: greenbank, bluebank, redbank
+kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" greenbank \
+  -e "SELECT BATCH_ID, TOTAL_TRANSACTIONS, COMPLETED, FAILED, STATUS FROM batches ORDER BY ID DESC LIMIT 5"'
 ```
 
 ### MifosX fails to start / Liquibase migration error
@@ -452,10 +463,10 @@ kubectl logs -n mifosx -l app=fineract-server --tail=200
 kubectl describe pod -n mifosx -l app=fineract-server
 ```
 
-If the pod keeps restarting, check MySQL is healthy:
+If the pod keeps restarting, check PostgreSQL (Fineract's database) is healthy:
 ```bash
 kubectl get pods -n infra
-kubectl logs -n infra -l app=mysql --tail=50
+kubectl logs -n infra postgres-0 --tail=50
 ```
 
 ### Cannot reach web UIs in browser
@@ -478,13 +489,12 @@ This reruns only the data generation and loading step — it does not redeploy a
 # Check MifosX has clients in greenbank and bluebank tenants
 ./src/utils/view-mifos-transactions.py
 
-# Check vNext oracle has MSISDN registrations
-kubectl exec -n vnext -l app=account-lookup-svc -- \
-  curl -s http://localhost:3030/participants/MSISDN/0413356886
+# Check a payment between two banks goes through, the vNext lookup included
+./src/utils/batch/verify-payment-flows.py --only endpoints payment-interop
 ```
 
 ### MifosX Login issue
 
-If you experience login issues for MifosX UI please refer to these [workaround instructions](./mifosx_workaround/web-app_workaround.md)
+If the MifosX web-app says the username or password is wrong although mifos/password is correct, the browser hasn't yet accepted Gazelle's self-signed certificate (see [Known Issues](#known-issues)). Open `https://mifos.mifos.gazelle.test`, accept the warning, and log in again. Browser-by-browser steps: [workaround instructions](./mifosx_workaround/web-app_workaround.md).
 
 

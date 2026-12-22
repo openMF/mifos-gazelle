@@ -34,7 +34,7 @@ Please always contribute to **Dev**. We then compile accepted PRs from Dev into 
 
 ## Getting Started
 
-- View the [README](README.MD) to get your development environment up and running.
+- View the [README](README.md) to get your development environment up and running.
 - Sign the [Contribution License Agreement](https://mifos.org/about-us/financial-legal/mifos-contributor-agreement/).
 - Always follow the [code of conduct](https://mifos.org/resources/community/code-of-conduct/) - this is important to us. We are proud to be open, tolerant and providing a positive environment.
 - Introduce yourself or ask a question on the [#mifos-gazelle-dev channel on Slack](https://mifos.slack.com/archives/C059L7BQMMH).
