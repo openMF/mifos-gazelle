@@ -55,6 +55,9 @@ spec:
                   default: 1
                 image:
                   type: string # Docker image used for the deployment
+                imagePullPolicy:
+                  type: string # The main container's pull policy; unset keeps Kubernetes' default (PHEE-494)
+                  enum: [Always, IfNotPresent, Never]
                 containerPort:
                   type: integer # Port on which the container listens
                 environment:
