@@ -10,6 +10,7 @@ spec:
     name: ph-ee-config
   replicas: 1
   image: docker.io/openmf/message-gateway:v1.2.0
+  imagePullPolicy: IfNotPresent
   containerPort: 9191
   resources:
     limits:

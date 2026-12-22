@@ -28,6 +28,7 @@ spec:
   # answering "/" with 200 (anything else 404), independent of Spring's
   # server.port/actuator entirely.
   image: docker.io/openmf/paymenthub-ee-importer-rdbms:dev-286ea05
+  imagePullPolicy: IfNotPresent
   containerPort: 8000
   livenessProbe:
     path: /
