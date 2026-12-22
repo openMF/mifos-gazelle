@@ -24,6 +24,7 @@ spec:
   # actual image lives in the separate "ph-ee-connector-gsma-mm" repo, matching what
   # src/utils/localdev/localdev.ini already documented.
   image: docker.io/openmf/ph-ee-connector-gsma-mm:v1.3.0-gazelle-1.1.0
+  imagePullPolicy: IfNotPresent
   containerPort: 5000
   resources:
     limits:
