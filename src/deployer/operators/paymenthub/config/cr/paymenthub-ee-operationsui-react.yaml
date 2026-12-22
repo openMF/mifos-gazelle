@@ -7,7 +7,7 @@ spec:
   enabled: true
   domain: GAZELLE_DOMAIN
   replicas: 1
-  image: docker.io/openmf/paymenthub-ee-operationsui-react:dev-f22a14b
+  image: docker.io/openmf/paymenthub-ee-operationsui-react:dev-6edef73
   containerPort: 80
   resources:
     limits:
@@ -68,6 +68,10 @@ spec:
       value: "https://connector-bulk.GAZELLE_DOMAIN"
     - name: VITE_TENANT_ID
       value: "greenbank"
+    # The tenants the login page offers (PHEE-556); after login, the token's `tenants` claim decides. An image
+    # older than PHEE-556 doesn't render this key, and its login page offers only VITE_TENANT_ID.
+    - name: VITE_TENANTS
+      value: "greenbank,bluebank,redbank"
     # Keycloak now runs in-cluster as part of the shared infra chart (keycloak.enabled)
     # behind its own ingress host -- see src/deployer/helm/infra/values.yaml for the
     # image/DB/realm/client/test-user config. The browser talks to Keycloak directly, so

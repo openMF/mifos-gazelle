@@ -19,6 +19,8 @@ import urllib3
 # account_mapper.py sits next to this file; the OpenSPP scripts load this file from elsewhere
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from account_mapper import account_mapper_url  # noqa: E402
+from programme_accounts import (PROGRAMME_ACCOUNTS, PROGRAMME_BANK, PROGRAMME_DEPOSIT,  # noqa: E402
+                                PROGRAMME_NAME, is_programme_account)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -28,23 +30,36 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 _deterministic_mode = True          # default: deterministic
 TENANTS = {
     "bluebank": 12,
-    "greenbank": 3,
-    "redbank": 1
+    "greenbank": 6,
+    "redbank": 4
 }
+# The first greenbank and redbank numbers are the demo payers; the rest are their own
+# customers, paid on-us (GAZ-381).
 DEMO_MSISDNS = {
-    "greenbank": ["0413356886", "0413356887", "0413356888"],
+    "greenbank": ["0413356886", "0413356887", "0413356888",
+                  "0413356889", "0413356890", "0413356891"],
     "bluebank":  ["0495822412", "0424942603", "0445271476",
                   "0450258089", "0498660918", "0472794194",
                   "0495100001", "0495100002", "0495100003",
                   "0495100004", "0495100005", "0495100006"],
-    "redbank":   ["0423810475"],
+    "redbank":   ["0423810475", "0423810476", "0423810477", "0423810478"],
 }
-# Only register payee tenants with identity-account-mapper (beneficiaries)
-# Payer tenants (greenbank, redbank) don't need identity-account-mapper registration
-IDENTITY_MAPPER_TENANTS = {"bluebank"}
-# Payer/government institutions that register beneficiaries for G2P programs
-# Beneficiaries will be registered under ALL of these institutions
-REGISTERING_INSTITUTIONS = ["greenbank", "redbank"]
+# On-us demo (GAZ-381). redbank is the closed-loop bank: it pays only its own customers,
+# inside its own Fineract, so it isn't registered with the Mojaloop switch.
+CLOSED_LOOP_TENANTS = {"redbank"}
+# Which payer institutions register each bank's customers as G2P beneficiaries in
+# identity-account-mapper. greenbank pays its own customers (on-us) and bluebank's
+# (off-us, through Mojaloop). greenbank's programme also pays redbank's customers: those
+# rows are handed to redbank and paid there, on-us, from the programme's account at redbank
+# (PHEE-486; programme_accounts.py). redbank's own batches pay its own customers.
+BENEFICIARY_REGISTRARS = {
+    "greenbank": ["greenbank"],
+    "bluebank": ["greenbank"],
+    "redbank": ["redbank", PROGRAMME_BANK],
+}
+# A second branch (Fineract office) per tenant, and how many of the tenant's last
+# clients are opened there: on-us payments between branches of one bank.
+SECOND_BRANCH = {"redbank": ("Redbank North Branch", 2)}
 FIRST_NAMES = [
     "Alice", "Bob", "Charlie", "Diana", "Ethan",
     "Fiona", "George", "Hannah", "Isaac", "Julia",
@@ -81,7 +96,8 @@ CLIENTS_API_URL = None
 SAVINGS_API_URL = None
 SAVINGS_PRODUCTS_API_URL = None
 INTEROP_PARTIES_API_URL = None
-VNEXT_BASE_URL = None
+FSPIOP_BASE_URL = None
+VNEXT_REGISTRATION_PAUSE_S = 0.5
 # account-mapper is reached through kubectl port-forward (account_mapper.py)
 PH_NAMESPACE = "paymenthub"
 
@@ -232,6 +248,30 @@ def ensure_gl_accounts(headers):
         role_to_id[role] = acct_id
     return role_to_id
 
+LIABILITY_TRANSFER_ACTIVITY = 200      # Fineract financial activity "Liability Transfer"
+TRANSFERS_IN_SUSPENSE_GL = "220000"
+
+
+def ensure_liability_transfer_mapping(headers):
+    """Maps Fineract's "Liability Transfer" financial activity to the Transfers In
+    Suspense GL account. Fineract refuses an account transfer between two savings
+    accounts without it ("Financial Activity account ... Id 200 does not exist"), and
+    on-us payments are account transfers (GAZ-381). Idempotent."""
+    url = f"{API_BASE_URL}/financialactivityaccounts"
+    for mapping in make_api_request("GET", url, headers) or []:
+        if (mapping.get("financialActivityData") or {}).get("id") == LIABILITY_TRANSFER_ACTIVITY:
+            return True
+    gl = {a.get("glCode"): a.get("id") for a in make_api_request("GET", f"{API_BASE_URL}/glaccounts", headers) or []}
+    gl_id = gl.get(TRANSFERS_IN_SUSPENSE_GL)
+    if gl_id is None:
+        print(f"ERROR: GL account {TRANSFERS_IN_SUSPENSE_GL} missing; account transfers won't post", file=sys.stderr)
+        return False
+    resp = make_api_request("POST", url, headers,
+                            json_data={"financialActivityId": LIABILITY_TRANSFER_ACTIVITY, "glAccountId": gl_id})
+    print(f"Liability Transfer mapped to GL {TRANSFERS_IN_SUSPENSE_GL}: {resp}", file=sys.stderr)
+    return resp is not None
+
+
 def create_savings_product(headers, product_name):
     print(f"Finding/creating product '{PRODUCT_SHORTNAME}' for {product_name}...", file=sys.stderr)
     pid = get_product_id_by_shortname(headers, PRODUCT_SHORTNAME)
@@ -285,6 +325,8 @@ def get_clients_from_mifos(headers, tenant):
     clients = []
     if data and 'pageItems' in data:
         for client in data['pageItems']:
+            if is_programme_account(client.get('mobileNo')):
+                continue
             clients.append({
                 'client_id': client.get('id'),
                 'name': client.get('displayName'),
@@ -332,6 +374,64 @@ def get_savings_accounts_for_client(headers, client_id):
 
     return None
 
+def get_savings_account_no(headers, account_id):
+    """The savings account's number (Fineract accountNo): the bank-facing number the
+    beneficiary record carries as its financial address (GovStack spec §7.1.1:
+    "Destination Account Number"). Falls back to the internal id if it can't be read."""
+    data = make_api_request("GET", f"{SAVINGS_API_URL}/{account_id}", headers)
+    return (data or {}).get("accountNo") or str(account_id)
+
+
+def ensure_office(headers, name, opening_date_str):
+    """The id of the office (branch) with this name, created under the head office if
+    it doesn't exist yet."""
+    for office in make_api_request("GET", f"{API_BASE_URL}/offices", headers) or []:
+        if office.get("name") == name:
+            return office.get("id")
+    payload = {"name": name, "parentId": 1, "openingDate": opening_date_str,
+               "dateFormat": PAYLOAD_DATE_FORMAT_LITERAL, "locale": LOCALE}
+    resp = make_api_request("POST", f"{API_BASE_URL}/offices", headers, json_data=payload)
+    office_id = (resp or {}).get("officeId") or (resp or {}).get("resourceId")
+    print(f"Office '{name}' created: {office_id}", file=sys.stderr)
+    return office_id
+
+
+def register_account_number(headers, account_id):
+    """Registers the savings account's number as a Fineract interop identifier of type ACCOUNT_ID,
+    so a payee can be addressed by account number as well as by MSISDN: the payer bank's own
+    payee lookup (on-us, PHEE-486) and connector-ams-mifosx find it. Idempotent: Fineract answers
+    an identifier that already exists with 403, which counts as done."""
+    savings = make_api_request("GET", f"{SAVINGS_API_URL}/{account_id}", headers) or {}
+    account_no, external_id = savings.get("accountNo"), savings.get("externalId")
+    if not account_no or not external_id:
+        print(f"  No account number or external ID for savings {account_id}: not registered by account number", file=sys.stderr)
+        return False
+    resp = requests.post(f"{API_BASE_URL}/interoperation/parties/ACCOUNT_ID/{account_no}", headers=headers,
+                         json={"accountId": external_id}, verify=False, timeout=30)
+    if resp.ok or (resp.status_code == 403 and "already exists" in resp.text):
+        return True
+    print(f"✗ Account number {account_no} not registered: HTTP {resp.status_code} {resp.text[:200]}", file=sys.stderr)
+    return False
+
+
+def register_client(headers, tenant_id, mobile, account_id):
+    """Registers a client with the switch and as a beneficiary, per the on-us demo rules:
+    closed-loop tenants stay out of the Mojaloop switch, and each bank's customers are
+    registered under the payer institutions in BENEFICIARY_REGISTRARS. Returns how many
+    beneficiary registrations succeeded."""
+    register_account_number(headers, account_id)
+    if tenant_id in CLOSED_LOOP_TENANTS:
+        print(f"  {tenant_id} is closed-loop: not registered with the switch", file=sys.stderr)
+    else:
+        register_client_with_vnext(headers, tenant_id, mobile)
+    registrars = BENEFICIARY_REGISTRARS.get(tenant_id, [])
+    if not registrars:
+        return 0
+    account_no = get_savings_account_no(headers, account_id)
+    return sum(1 for payer in registrars
+               if register_beneficiary_with_identity_mapper(tenant_id, mobile, account_no, payer))
+
+
 def fetch_all_clients_from_mifos(tenants):
     """Fetch all clients with their savings accounts from Mifos."""
     all_clients = []
@@ -363,14 +463,16 @@ def fetch_all_clients_from_mifos(tenants):
 # ----------------------------------------------------------------------
 # Client creation
 # ----------------------------------------------------------------------
-def create_client(headers, locale, tenant_id, mobile_number, submitted_date_str=None):
+def create_client(headers, locale, tenant_id, mobile_number, submitted_date_str=None, office_id=1):
     count = tenant_client_counter.get(tenant_id, 0)
     tenant_client_counter[tenant_id] = count + 1
 
     # Name generation – deterministic when _deterministic_mode=True
     global _deterministic_mode
     if _deterministic_mode:
-        seed_str = f"{tenant_id}-{count}"
+        # Seeded by the number, not a per-run counter: a later run that adds clients
+        # (re-registering the existing ones) would otherwise repeat the first names.
+        seed_str = f"{tenant_id}-{mobile_number}"
         seed = int(hashlib.sha256(seed_str.encode()).hexdigest(), 16) % (10 ** 8)
         rng = random.Random(seed)
         # Use deterministic indices based on seed to ensure unique names
@@ -390,7 +492,7 @@ def create_client(headers, locale, tenant_id, mobile_number, submitted_date_str=
     print(f"Creating client {full_name} ({mobile_number}) for {tenant_id}", file=sys.stderr)
 
     payload = {
-        "officeId": 1,
+        "officeId": office_id,
         "legalFormId": 1,
         "firstname": firstname,
         "lastname": lastname,
@@ -519,34 +621,30 @@ def register_interop_party(headers, client_id, account_external_id, mobile_numbe
     return False
 
 def register_client_with_vnext(headers, tenant_id, mobile_number, currency="USD"):
-    url = f"{VNEXT_BASE_URL}{mobile_number}"
-    payload = {"fspId": tenant_id, "currency": currency}
-    vnext_headers = {
-        "fspiop-source": tenant_id,
-        "Date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "Accept": "application/json",
-        "Content-Type": "application/json"
+    """Associates the number with the tenant in the switch's account-lookup oracle, through the
+    switch's FSPIOP participants API (POST /participants/MSISDN/{number}, FSPIOP-Source = the
+    tenant). vNext's account lookup reads its builtin oracle, which this API writes; the
+    vnextadmin /_interop path posted to a separate HTTP oracle the lookup never consults, so
+    party lookups for those numbers failed with 3204 (GAZ-381). The API answers
+    202 and works asynchronously; an association that already exists is left as it is."""
+    url = f"{FSPIOP_BASE_URL}/participants/MSISDN/{mobile_number}"
+    content_type = "application/vnd.interoperability.participants+json;version=1.1"
+    fspiop_headers = {
+        "FSPIOP-Source": tenant_id,
+        "Date": datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"),
+        "Accept": content_type,
+        "Content-Type": content_type,
     }
     try:
-        resp = requests.post(url, headers=vnext_headers, json=payload, verify=False, timeout=30)
+        resp = requests.post(url, headers=fspiop_headers, json={"fspId": tenant_id, "currency": currency},
+                             verify=False, timeout=30)
         if 200 <= resp.status_code < 300:
-            print(f"vNext registration OK for {mobile_number}", file=sys.stderr)
+            print(f"vNext registration accepted for {mobile_number} -> {tenant_id}", file=sys.stderr)
+            # vNext Beta1 accepted (202) but silently dropped 1 of 18 associations posted back to back
+            # on Gazelle (2026-11-30); a short pause between them avoids it
+            time.sleep(VNEXT_REGISTRATION_PAUSE_S)
             return True
-        # 500 usually means duplicate association — verify with GET
-        if resp.status_code == 500:
-            get_resp = requests.get(url, headers={"Accept": "application/json"}, verify=False, timeout=30)
-            if get_resp.status_code == 200:
-                existing = get_resp.json()
-                if existing.get("fspId") == tenant_id:
-                    print(f"vNext already registered for {mobile_number} (skipping duplicate)", file=sys.stderr)
-                    return True
-                # Wrong FSP — delete and re-register
-                requests.delete(url, headers=vnext_headers, verify=False, timeout=30)
-                resp2 = requests.post(url, headers=vnext_headers, json=payload, verify=False, timeout=30)
-                if 200 <= resp2.status_code < 300:
-                    print(f"vNext re-registered {mobile_number} (was {existing.get('fspId')}, now {tenant_id})", file=sys.stderr)
-                    return True
-        print(f"✗ vNext registration failed for {mobile_number}: HTTP {resp.status_code}", file=sys.stderr)
+        print(f"✗ vNext registration failed for {mobile_number}: HTTP {resp.status_code} {resp.text[:200]}", file=sys.stderr)
     except Exception as e:
         print(f"✗ vNext registration failed for {mobile_number}: {e}", file=sys.stderr)
     return False
@@ -569,7 +667,7 @@ def register_beneficiary_with_identity_mapper(tenant_id, mobile_number, account_
 
     beneficiary = {
         "payeeIdentity": mobile_number,
-        "paymentModality": "00",  # MSISDN payment modality
+        "paymentModality": "00",  # 00 = bank account (GovStack spec §7.1.1)
         "financialAddress": str(account_id),
         "bankingInstitutionCode": tenant_id  # Payee FSP
     }
@@ -599,7 +697,18 @@ def register_beneficiary_with_identity_mapper(tenant_id, mobile_number, account_
             if 'responseCode' in resp_json:
                 print(f"✓ Registered {mobile_number} → account {account_id} @ {tenant_id} (payer: {registering_institution})", file=sys.stderr)
                 return True
-        except:
+            # Newer account-mapper answers with the registration result itself
+            # (numberFailedCases / failedCases); its callback to the dummy URL above fails,
+            # so the HTTP status can be 5xx although the record was stored.
+            if 'numberFailedCases' in resp_json:
+                reasons = [c.get('failureReason', '') for c in resp_json.get('failedCases') or []]
+                if resp_json.get('numberFailedCases') == 0:
+                    print(f"✓ Registered {mobile_number} → account {account_id} @ {tenant_id} (payer: {registering_institution})", file=sys.stderr)
+                    return True
+                if reasons and all('already registered' in r.lower() for r in reasons):
+                    print(f"✓ Already registered {mobile_number} @ {tenant_id} (payer: {registering_institution})", file=sys.stderr)
+                    return True
+        except ValueError:
             pass
 
         # If 2xx status, consider it success
@@ -615,6 +724,58 @@ def register_beneficiary_with_identity_mapper(tenant_id, mobile_number, account_
     except Exception as e:
         print(f"✗ Failed to register {mobile_number}: {e}", file=sys.stderr)
         return False
+
+# ----------------------------------------------------------------------
+# The programme's accounts (GAZ-381, PHEE-486)
+# ----------------------------------------------------------------------
+def ensure_programme_account(tenant_id, mobile):
+    """Opens and funds the programme's account at a bank, once. A programme batch's rows are paid
+    from it (bulk-processor's budget-account.*), and its balance is what the funds check reads
+    before rows are handed to the bank. Registered as an interop party, so the bank's
+    connector-ams-mifosx finds it by MSISDN; never registered as a beneficiary."""
+    headers = HEADERS.copy()
+    headers["Fineract-Platform-TenantId"] = tenant_id
+    existing = check_client_exists_by_mobile(headers, mobile)
+    if existing and get_savings_accounts_for_client(headers, existing['client_id']):
+        print(f"✓ {tenant_id}: programme account {mobile} already exists", file=sys.stderr)
+        return True
+    if existing:
+        print(f"✗ {tenant_id}: client {mobile} exists with no savings account; fix it by hand", file=sys.stderr)
+        return False
+    product_id = create_savings_product(headers, f"{tenant_id}-savings")
+    if not product_id:
+        return False
+    today = datetime.datetime.now().strftime(DATE_FORMAT)
+    payload = {
+        "officeId": 1,
+        "legalFormId": 1,
+        "firstname": PROGRAMME_NAME,
+        "lastname": "Programme",
+        "submittedOnDate": today,
+        "dateFormat": PAYLOAD_DATE_FORMAT_LITERAL,
+        "locale": LOCALE,
+        "active": True,
+        "activationDate": today,
+        "mobileNo": mobile,
+    }
+    resp = make_api_request("POST", CLIENTS_API_URL, headers, json_data=payload)
+    client_id = resp.get("clientId") if resp else None
+    if not client_id:
+        print(f"✗ {tenant_id}: programme client {mobile} not created", file=sys.stderr)
+        return False
+    acct_id, ext_id = create_savings_account(headers, client_id, product_id, LOCALE, today)
+    if not (acct_id
+            and approve_savings_account(API_BASE_URL, headers, acct_id, today)
+            and activate_savings_account(API_BASE_URL, headers, acct_id, today)
+            and make_deposit(API_BASE_URL, headers, acct_id, PROGRAMME_DEPOSIT, today)
+            and register_interop_party(headers, client_id, ext_id, mobile)):
+        print(f"✗ {tenant_id}: programme account {mobile} not fully set up (client {client_id})", file=sys.stderr)
+        return False
+    register_account_number(headers, acct_id)
+    print(f"✓ {tenant_id}: programme account {mobile} opened with {PROGRAMME_DEPOSIT:.2f} {PRODUCT_CURRENCY_CODE}",
+          file=sys.stderr)
+    return True
+
 
 # ----------------------------------------------------------------------
 # Config / URL setup
@@ -635,13 +796,13 @@ def get_gazelle_domain(cfg):
 
 def set_global_urls(domain):
     global API_BASE_URL, CLIENTS_API_URL, SAVINGS_API_URL, SAVINGS_PRODUCTS_API_URL
-    global INTEROP_PARTIES_API_URL, VNEXT_BASE_URL
+    global INTEROP_PARTIES_API_URL, FSPIOP_BASE_URL
     API_BASE_URL = f"https://mifos.{domain}/fineract-provider/api/v1"
     CLIENTS_API_URL = f"{API_BASE_URL}/clients"
     SAVINGS_API_URL = f"{API_BASE_URL}/savingsaccounts"
     SAVINGS_PRODUCTS_API_URL = f"{API_BASE_URL}/savingsproducts"
     INTEROP_PARTIES_API_URL = f"{API_BASE_URL}/interoperation/parties/MSISDN"
-    VNEXT_BASE_URL = f"http://vnextadmin.{domain}/_interop/participants/MSISDN/"
+    FSPIOP_BASE_URL = f"http://fspiop.{domain}"
 
 
 # ----------------------------------------------------------------------
@@ -684,32 +845,24 @@ if __name__ == "__main__":
 
         # Register clients with identity-account-mapper (payees only) and vNext (all)
         print("\nRegistering clients with identity-account-mapper and vNext...", file=sys.stderr)
-        print(f"  Identity-mapper payee tenants: {', '.join(IDENTITY_MAPPER_TENANTS)}", file=sys.stderr)
-        print(f"  Registering under payers: {', '.join(REGISTERING_INSTITUTIONS)}", file=sys.stderr)
+        print(f"  Beneficiary registrars: {BENEFICIARY_REGISTRARS}", file=sys.stderr)
+        print(f"  Closed-loop (no switch): {', '.join(sorted(CLOSED_LOOP_TENANTS))}", file=sys.stderr)
         mapper_success_count = 0
-        vnext_success_count = 0
         for client in all_clients:
-            # Register with identity-account-mapper (only for payee tenants)
-            # Register under ALL payer institutions (greenbank, redbank)
-            if client['tenant'] in IDENTITY_MAPPER_TENANTS:
-                for payer in REGISTERING_INSTITUTIONS:
-                    if register_beneficiary_with_identity_mapper(client['tenant'], client['mobile'], client['account_id'], payer):
-                        mapper_success_count += 1
-            else:
-                print(f"  Skipping identity-mapper for payer tenant: {client['tenant']} ({client['mobile']})", file=sys.stderr)
-
-            # Register with vNext oracle (all tenants need this for party lookup)
             tenant_headers = HEADERS.copy()
             tenant_headers["Fineract-Platform-TenantId"] = client['tenant']
-            if register_client_with_vnext(tenant_headers, client['tenant'], client['mobile']):
-                vnext_success_count += 1
-
+            mapper_success_count += register_client(tenant_headers, client['tenant'], client['mobile'], client['account_id'])
             # Add to created_clients for CSV generation
             created_clients.append(client)
 
-        payee_count = sum(1 for c in all_clients if c['tenant'] in IDENTITY_MAPPER_TENANTS)
-        print(f"\nRegistered {mapper_success_count}/{payee_count} payee clients with identity-account-mapper", file=sys.stderr)
-        print(f"Registered {vnext_success_count}/{len(all_clients)} clients with vNext oracle", file=sys.stderr)
+        expected = sum(len(BENEFICIARY_REGISTRARS.get(c['tenant'], [])) for c in all_clients)
+        print(f"\nRegistered {mapper_success_count}/{expected} beneficiary records with identity-account-mapper", file=sys.stderr)
+
+        missing = [t for t in PROGRAMME_ACCOUNTS
+                   if not ensure_programme_account(t, PROGRAMME_ACCOUNTS[t])]
+        if missing:
+            print(f"ERROR: Programme account not set up at: {', '.join(missing)}", file=sys.stderr)
+            sys.exit(1)
 
         print("\n✓ Regeneration complete!", file=sys.stderr)
         sys.exit(0)
@@ -759,6 +912,8 @@ if __name__ == "__main__":
         print(f"\n=== Tenant: {tenant_id} ===", file=sys.stderr)
         HEADERS["Fineract-Platform-TenantId"] = tenant_id
         product_name = f"{tenant_id}-savings"
+        if ENABLE_ACCOUNTING and ensure_gl_accounts(HEADERS):
+            ensure_liability_transfer_mapping(HEADERS)
 
         # If the tenant already has clients, re-register them and skip creation.
         # This makes CREATE mode idempotent per-tenant, so re-running after a
@@ -772,12 +927,7 @@ if __name__ == "__main__":
                 if not acct_id:
                     print(f"  Skipping {client['name']} - no savings account", file=sys.stderr)
                     continue
-                register_client_with_vnext(HEADERS, tenant_id, client['mobile'])
-                if tenant_id in IDENTITY_MAPPER_TENANTS:
-                    for payer in REGISTERING_INSTITUTIONS:
-                        register_beneficiary_with_identity_mapper(tenant_id, client['mobile'], acct_id, payer)
-                else:
-                    print(f"  Skipping identity-mapper for payer tenant {tenant_id}", file=sys.stderr)
+                register_client(HEADERS, tenant_id, client['mobile'], acct_id)
                 created_clients.append({
                     'tenant': tenant_id,
                     'mobile': client['mobile'],
@@ -811,10 +961,7 @@ if __name__ == "__main__":
                         acct_id = get_savings_accounts_for_client(HEADERS, client['client_id'])
                         if not acct_id:
                             continue
-                        register_client_with_vnext(HEADERS, tenant_id, client['mobile'])
-                        if tenant_id in IDENTITY_MAPPER_TENANTS:
-                            for payer in REGISTERING_INSTITUTIONS:
-                                register_beneficiary_with_identity_mapper(tenant_id, client['mobile'], acct_id, payer)
+                        register_client(HEADERS, tenant_id, client['mobile'], acct_id)
                         created_clients.append({
                             'tenant': tenant_id,
                             'mobile': client['mobile'],
@@ -856,13 +1003,7 @@ if __name__ == "__main__":
                     print(f"Using existing account {acct_id}", file=sys.stderr)
 
                     # Re-register with vNext and identity-account-mapper (idempotent)
-                    register_client_with_vnext(HEADERS, tenant_id, mobile)
-
-                    if tenant_id in IDENTITY_MAPPER_TENANTS:
-                        for payer in REGISTERING_INSTITUTIONS:
-                            register_beneficiary_with_identity_mapper(tenant_id, mobile, acct_id, payer)
-                    else:
-                        print(f"Skipping identity-mapper for payer tenant {tenant_id}", file=sys.stderr)
+                    register_client(HEADERS, tenant_id, mobile, acct_id)
 
                     created_clients.append({
                         'tenant': tenant_id,
@@ -876,8 +1017,14 @@ if __name__ == "__main__":
                     print(f"--- Re-registered existing client {i} ---", file=sys.stderr)
                     continue
 
-                # Create new client (back-dated so it can hold historical txns)
-                client_id, mobile, name = create_client(HEADERS, LOCALE, tenant_id, mobile, opening_date_str)
+                # Create new client (back-dated so it can hold historical txns). A tenant's
+                # last clients go in its second branch, if it has one (SECOND_BRANCH).
+                office_id = 1
+                if tenant_id in SECOND_BRANCH:
+                    branch_name, in_branch = SECOND_BRANCH[tenant_id]
+                    if i > num_clients - in_branch:
+                        office_id = ensure_office(HEADERS, branch_name, opening_date_str) or 1
+                client_id, mobile, name = create_client(HEADERS, LOCALE, tenant_id, mobile, opening_date_str, office_id)
                 if not client_id:
                     continue
 
@@ -900,16 +1047,10 @@ if __name__ == "__main__":
                 if not generate_transaction_history(API_BASE_URL, HEADERS, acct_id, opening_dt, txn_seed):
                     continue
 
-                # interop & vNext
+                # interop identifier in Fineract (the payer bank's own payee lookup uses it),
+                # then the switch and identity-account-mapper
                 register_interop_party(HEADERS, client_id, ext_id, mobile)
-                register_client_with_vnext(HEADERS, tenant_id, mobile)
-
-                # identity-account-mapper (only for payee tenants)
-                if tenant_id in IDENTITY_MAPPER_TENANTS:
-                    for payer in REGISTERING_INSTITUTIONS:
-                        register_beneficiary_with_identity_mapper(tenant_id, mobile, acct_id, payer)
-                else:
-                    print(f"Skipping identity-mapper for payer tenant {tenant_id}", file=sys.stderr)
+                register_client(HEADERS, tenant_id, mobile, acct_id)
 
                 created_clients.append({
                     'tenant': tenant_id,
@@ -940,6 +1081,14 @@ if __name__ == "__main__":
         print(f"\n{'='*60}", file=sys.stderr)
         print(f"ERROR: Failed to process {len(failed_tenants)} tenant(s): {', '.join(failed_tenants)}", file=sys.stderr)
         print(f"{'='*60}", file=sys.stderr)
+        sys.exit(1)
+
+    # ----- the programme's accounts -----
+    print("\n=== Programme accounts ===", file=sys.stderr)
+    missing = [t for t in PROGRAMME_ACCOUNTS
+               if not ensure_programme_account(t, PROGRAMME_ACCOUNTS[t])]
+    if missing:
+        print(f"ERROR: Programme account not set up at: {', '.join(missing)}", file=sys.stderr)
         sys.exit(1)
 
     print("\n✓ All tenants processed successfully.", file=sys.stderr)

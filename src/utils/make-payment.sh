@@ -28,12 +28,16 @@ MIFOS_AUTH="mifos:password"
 
 usage() {
 cat <<EOF
-Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-v]
+Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn> | -A <payee_account_number>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-a <amount>] [-v]
  -c Path to config.ini file (default: ../config/config.ini) [optional]
  -p Payer MSISDN (default: auto-detect first client from payer tenant) [optional]
  -r Payee MSISDN (default: auto-detect first client from payee tenant) [optional]
+ -A Payee savings account number instead of an MSISDN (e.g. 000000004): the payee is
+    addressed by account number (ACCOUNT_ID), as the data loader registers it [optional]
  -t Platform-TenantId (default: greenbank) [optional]
- -d X-PayeeDFSP-ID (default: bluebank) [optional]
+ -d X-PayeeDFSP-ID (default: bluebank; for a closed-loop tenant such as redbank,
+    the tenant itself: it pays only its own customers, on-us) [optional]
+ -a Amount, 0-500 (default: asked for, or read from standard input) [optional]
  -v Enable post-payment verification against Mifos X [optional]
  -V Enable debug/verbose mode [optional]
  -h Show this help message
@@ -120,16 +124,18 @@ lookup_client_name() {
     fi
 }
 
-# Function to get first client MSISDN from tenant
+# Function to get first client MSISDN from tenant (other than an excluded one: an on-us
+# payment's payee is at the payer's bank, and mustn't be the payer)
 get_first_client_msisdn() {
     local tenant="$1"
     local client_type="$2"  # "payer" or "payee" for logging
+    local exclude="${3:-}"
 
     echo "🔍 Querying first $client_type client in tenant: $tenant..." >&2
 
     local response
     response=$(curl -sk -u "$MIFOS_AUTH" -H "Fineract-Platform-TenantId: $tenant" \
-        "$MIFOS_CORE_API/clients?limit=1&orderBy=id&sortOrder=ASC" 2>/dev/null || echo "")
+        "$MIFOS_CORE_API/clients?limit=20&orderBy=id&sortOrder=ASC" 2>/dev/null || echo "")
 
     if [[ "$debug" == true ]]; then
         echo -e "${BLUE}DEBUG - First client API response:${RESET}" >&2
@@ -144,7 +150,8 @@ get_first_client_msisdn() {
 
     # Extract mobile number from first client in pageItems
     local msisdn
-    msisdn=$(echo "$response" | grep -o '"mobileNo":"[^"]*"' | head -n1 | sed 's/"mobileNo":"\([^"]*\)"/\1/')
+    msisdn=$(echo "$response" | grep -o '"mobileNo":"[^"]*"' | sed 's/"mobileNo":"\([^"]*\)"/\1/' \
+        | grep -vxF -- "${exclude:-__none__}" | head -n1)
 
     if [[ -n "$msisdn" ]] && [[ "$msisdn" != "null" ]]; then
         echo "$msisdn"
@@ -160,13 +167,15 @@ function get_savings_account_id() {
     local msisdn="$1"
     local tenant="$2"
     
-    # Get Client ID first
+    # Get Client ID first. Fineract has no phoneNumber filter: the old ?phoneNumber= returned every
+    # client, and the first one was taken, so -v checked the bank's first client, not the payee.
     local client_response
     client_response=$(curl -sk -u "$MIFOS_AUTH" -H "Fineract-Platform-TenantId: $tenant" \
-        "$MIFOS_CORE_API/clients?phoneNumber=$msisdn")
-    
+        "$MIFOS_CORE_API/clients?limit=1000")
+
     local client_id
-    client_id=$(echo "$client_response" | jq -r '.pageItems[0].id // empty')
+    client_id=$(echo "$client_response" | jq -r --arg m "$msisdn" \
+        'first(.pageItems[] | select(.mobileNo == $m) | .id) // empty')
 
     if [[ -z "$client_id" ]]; then
         return 1
@@ -247,18 +256,24 @@ config_ini=""  # Will be set after parsing options
 
 payer_msisdn=""  # Will be auto-detected from greenbank tenant if not provided
 payee_msisdn=""  # Will be auto-detected from bluebank tenant if not provided
+payee_account=""  # -A: address the payee by account number (ACCOUNT_ID) instead
+amount=""        # -a: the amount; asked for when not given
 tenant_id="greenbank"
-payee_dfsp_id="bluebank"
+payee_dfsp_id=""
+# Closed-loop tenants pay only their own customers (GAZ-381): redbank's payee is at redbank.
+CLOSED_LOOP_TENANTS="redbank"
 debug=false
 
 # Parse options
-while getopts ":c:p:r:t:d:vVh" opt; do
+while getopts ":c:p:r:A:t:d:a:vVh" opt; do
     case $opt in
         c) config_ini="$OPTARG" ;;
         p) payer_msisdn="$OPTARG" ;;
         r) payee_msisdn="$OPTARG" ;;
+        A) payee_account="$OPTARG" ;;
         t) tenant_id="$OPTARG" ;;
         d) payee_dfsp_id="$OPTARG" ;;
+        a) amount="$OPTARG" ;;
         v) VERIFY_PAYMENT=true ;;
         V) debug=true ;;
         h) usage; exit 0 ;;
@@ -266,6 +281,14 @@ while getopts ":c:p:r:t:d:vVh" opt; do
         :) echo "Option -$OPTARG requires an argument." >&2; usage; exit 1 ;;
     esac
 done
+
+if [[ -z "$payee_dfsp_id" ]]; then
+    if [[ " $CLOSED_LOOP_TENANTS " == *" $tenant_id "* ]]; then
+        payee_dfsp_id="$tenant_id"
+    else
+        payee_dfsp_id="bluebank"
+    fi
+fi
 
 # Set config file to default if not provided
 if [[ -z "$config_ini" ]]; then
@@ -321,10 +344,19 @@ if [[ -z "$payer_msisdn" ]]; then
 fi
 
 # Auto-detect payee MSISDN if not provided
-if [[ -z "$payee_msisdn" ]]; then
+if [[ -n "$payee_account" ]]; then
+    if [[ "$VERIFY_PAYMENT" == "true" ]]; then
+        echo -e "${RED}Error: -v finds accounts by MSISDN; it can't be used with -A${RESET}" >&2
+        exit 1
+    fi
+    if [[ -n "$payee_msisdn" ]]; then
+        echo -e "${RED}Error: give either -r <payee_msisdn> or -A <payee_account_number>, not both${RESET}" >&2
+        exit 1
+    fi
+elif [[ -z "$payee_msisdn" ]]; then
     echo "🔍 Auto-detecting payee MSISDN from tenant: $payee_dfsp_id..."
     set +e
-    payee_msisdn=$(get_first_client_msisdn "$payee_dfsp_id" "payee")
+    payee_msisdn=$(get_first_client_msisdn "$payee_dfsp_id" "payee" "$payer_msisdn")
     detection_status=$?
     set -e
     if [[ $detection_status -ne 0 ]] || [[ -z "$payee_msisdn" ]]; then
@@ -354,13 +386,23 @@ if [[ "$payee_dfsp_id" != "$tenant_id" ]]; then
     payee_tenant="$payee_dfsp_id"
 fi
 
-set +e  # Temporarily disable exit on error
-payee_name=$(lookup_client_name "$payee_msisdn" "$payee_tenant" "payee")
-payee_lookup_status=$?
-set -e  # Re-enable exit on error
-if [[ $payee_lookup_status -ne 0 ]]; then
-    echo -e "${RED}Error: Unable to find payee with MSISDN $payee_msisdn in tenant $payee_tenant${RESET}" >&2
-    exit 1
+payee_id_type="MSISDN"
+payee_identifier="$payee_msisdn"
+if [[ -n "$payee_account" ]]; then
+    # addressed by account number: the payer bank's lookup resolves it (ACCOUNT_ID interop identifier)
+    payee_id_type="ACCOUNT_ID"
+    payee_identifier="$payee_account"
+    payee_msisdn="account $payee_account"
+    payee_name="(payee by account number)"
+else
+    set +e  # Temporarily disable exit on error
+    payee_name=$(lookup_client_name "$payee_msisdn" "$payee_tenant" "payee")
+    payee_lookup_status=$?
+    set -e  # Re-enable exit on error
+    if [[ $payee_lookup_status -ne 0 ]]; then
+        echo -e "${RED}Error: Unable to find payee with MSISDN $payee_msisdn in tenant $payee_tenant${RESET}" >&2
+        exit 1
+    fi
 fi
 
 # Display payment details
@@ -371,15 +413,23 @@ echo -e "${YELLOW}Tenant ID:${RESET} $tenant_id"
 echo -e "${YELLOW}Payee DFSP ID:${RESET} $payee_dfsp_id"
 echo ""
 
-# Prompt for amount with validation
-while true; do
-    read -rp "Enter amount to transfer (0–500): " amount
-    if [[ "$amount" =~ ^[0-9]+$ ]] && (( amount >= 0 && amount <= 500 )); then
-        break
-    else
-        echo "❌ Invalid amount. Please enter a number between 0 and 500."
+# The amount: -a, or asked for (or piped in). With no input left, say so: read failing used to end the script
+# silently.
+valid_amount() { [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 0 && $1 <= 500 )); }
+if [[ -n "$amount" ]]; then
+    if ! valid_amount "$amount"; then
+        echo "❌ Invalid amount '$amount'. Give a whole number between 0 and 500." >&2
+        exit 1
     fi
-done
+else
+    while true; do
+        read -rp "Enter amount to transfer (0–500): " amount || { echo; echo "❌ No amount given: type one, pipe one in, or use -a <amount>." >&2; exit 1; }
+        if valid_amount "$amount"; then
+            break
+        fi
+        echo "❌ Invalid amount. Please enter a number between 0 and 500."
+    done
+fi
 
 # Display final confirmation
 echo ""
@@ -403,8 +453,8 @@ json_payload=$(cat <<EOF
     },
     "payee": {
         "partyIdInfo": {
-            "partyIdType": "MSISDN",
-            "partyIdentifier": "$payee_msisdn"
+            "partyIdType": "$payee_id_type",
+            "partyIdentifier": "$payee_identifier"
         }
     },
     "amount": {
@@ -464,7 +514,7 @@ http_code=$(echo "$response" | tail -n1)
 
 # Check status and print result
 if [[ "$http_code" == "200" ]]; then
-    echo -e "✅ ${GREEN}Transfer successful (HTTP $http_code)${RESET}"
+    echo -e "✅ ${GREEN}Transfer accepted (HTTP $http_code)${RESET}"
     echo -e "     Response: $http_body"
     echo ""
     if [[ "$VERIFY_PAYMENT" == "true" ]]; then
@@ -482,8 +532,16 @@ if [[ "$http_code" == "200" ]]; then
     fi
 
     echo ""
-    echo -e "${GREEN}=== Payment Process Completed ===${RESET}"
-    echo -e "${GREEN}✓ \$${amount} USD transferred from $payer_name to $payee_name${RESET}"
+    if [[ "$VERIFY_PAYMENT" == "true" ]]; then
+        echo -e "${GREEN}=== Payment Process Completed ===${RESET}"
+        echo -e "${GREEN}✓ \$${amount} USD transferred from $payer_name to $payee_name${RESET}"
+    else
+        # HTTP 200 means the payment was accepted, not that it was paid: it is processed afterwards, and can still be
+        # refused (a closed-loop bank paying another bank's customer, for one)
+        echo -e "${GREEN}=== Payment Submitted ===${RESET}"
+        echo -e "✓ \$${amount} USD from $payer_name to $payee_name accepted for processing."
+        echo -e "  Its outcome is in the Ops UI (transaction $(echo "$http_body" | jq -r '.transactionId // empty' 2>/dev/null)); -v checks both accounts."
+    fi
 else
     echo -e "❌ ${RED}Transfer failed (HTTP $http_code)${RESET}"
     echo -e "${RED}Response:${RESET} $http_body"

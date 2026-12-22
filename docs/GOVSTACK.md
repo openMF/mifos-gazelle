@@ -99,6 +99,11 @@ According to the official GovStack spec (pages 9-13), the architecture for G2P b
 
 ## Understanding Payment Modes and Tenants
 
+> **Changed (GAZ-381):** closed-loop now means **on-us**. A payment to a customer of the payer's own bank is one
+> transfer in that bank's Fineract; redbank is the closed-loop bank that pays only its own customers; nothing pays
+> through mock-payment-schema. See [ON-US.md](ON-US.md). Passages below that describe redbank paying bluebank
+> through `minimal_mock_fund_transfer` describe the earlier demo.
+
 ### Tenant Architecture
 
 In mifos-gazelle, we configure three tenant roles:
@@ -106,8 +111,8 @@ In mifos-gazelle, we configure three tenant roles:
 | Tenant | Role | Database | Use Case |
 |--------|------|----------|----------|
 | **greenbank** | Payer (Mojaloop) | greenbank schema | Government/payer using Mojaloop switch |
-| **redbank** | Payer (Closedloop) | redbank schema | Government/payer using direct transfers |
-| **bluebank** | Payee FSP | bluebank schema | Beneficiary financial institution |
+| **redbank** | Payer (closed-loop: pays only its own customers, on-us) | redbank schema | Government/payer whose beneficiaries bank with it |
+| **bluebank** | Payee FSP (also pays, through PayerFundTransfer) | bluebank schema | Beneficiary financial institution |
 
 **Key Point:** The tenant you specify when submitting a batch (`--tenant`) determines which **payer** workflows are used, not the switch type.
 
@@ -117,7 +122,7 @@ The `payment_mode` column in the batch CSV determines the **routing mechanism**:
 
 | Payment Mode | Routing | Switch Involved? | Use Case |
 |--------------|---------|------------------|----------|
-| `CLOSEDLOOP` | Direct connector-bulk → connector-channel | NO | Internal transfers, same Payment Hub instance |
+| `CLOSEDLOOP` | Deprecated alias of `MOJALOOP`: each row goes to the payer bank's flow, which pays its own customers on-us | Only for payees at another bank | Batches whose payees bank with the payer |
 | `MOJALOOP` | Via Mojaloop vNext switch | YES | Inter-FSP transfers via Mojaloop |
 | `GSMA` | Via GSMA mobile money connector | Depends | Mobile money providers — **not yet implemented in Mifos Gazelle v2.0.0 / PHEE mifos-v2.0.0** |
 
@@ -215,9 +220,9 @@ Both keys are already present in the current configuration — no change is need
 
 | `--govstack` | `payment_mode` | `--tenant` | Bulk Workflow | Payment Workflow | Use Case |
 |-------------|--------------|-----------|--------------|----------------|---------|
-| NO | CLOSEDLOOP | redbank | bulk_processor | minimal_mock_fund_transfer | Simple testing |
+| NO | CLOSEDLOOP | redbank | bulk_processor | PayerFundTransfer (on-us) | redbank paying its own customers |
 | NO | MOJALOOP | greenbank | bulk_processor | PayerFundTransfer | Multi-FSP via switch |
-| YES | CLOSEDLOOP | redbank | bulk_processor_account_lookup | minimal_mock_fund_transfer | G2P validation, no switch |
+| YES | CLOSEDLOOP | redbank | bulk_processor_account_lookup | PayerFundTransfer (on-us) | G2P validation, payees at the payer bank, no switch |
 | **YES** | **MOJALOOP** | **greenbank** | **bulk_processor_account_lookup** | **PayerFundTransfer** | **TRUE GOVSTACK — recommended** |
 
 ---
@@ -739,7 +744,7 @@ kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword \
 
 3. **Three Tenant Roles:**
    - **greenbank** = Mojaloop payer — connector-channel uses `PayerFundTransfer` (routes via vNext switch); bulk-processor uses `minimal_mock_fund_transfer` for individual transfer simulation
-   - **redbank** = Closedloop payer — both components use `minimal_mock_fund_transfer`
+   - **redbank** = closed-loop payer — pays only its own customers, on-us, through `PayerFundTransfer` ([ON-US.md](ON-US.md))
    - **bluebank** = Payee FSP (receives funds)
 
 4. **Payer and Payee have different sources:**

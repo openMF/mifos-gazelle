@@ -24,9 +24,9 @@ spec:
   # unchanged (8080, confirmed via `docker inspect`).
   # Pinned by digest: this repo's CI publishes only the floating dev and
   # dev-latest tags, and with the default IfNotPresent pull policy a node keeps
-  # whatever it pulled first. This digest is dev/dev-latest as of 2026-11-19,
-  # built from openMF dev 17a9b16 (includes PHEE-474's V3 migration).
-  image: docker.io/openmf/paymenthub-ee-account-mapper@sha256:00d349a65de530be9d685afc18bf0e897086a5b90fe7f8fcd38d44a829c5e5c8
+  # whatever it pulled first. This digest is dev/dev-latest as of 2026-11-27,
+  # built from openMF dev 26811c9 (PHEE-449, on top of PHEE-474's V3 migration).
+  image: docker.io/openmf/paymenthub-ee-account-mapper@sha256:7fdb89de2958c869d5968cab147d1dbe22484194f12f8f93c3e7f370e8e5945f
   containerPort: 8080
   resources:
     limits:

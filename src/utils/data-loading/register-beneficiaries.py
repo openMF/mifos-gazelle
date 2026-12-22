@@ -11,6 +11,7 @@ import argparse
 from pathlib import Path
 import urllib3
 from account_mapper import account_mapper_url
+from programme_accounts import is_programme_account
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -59,7 +60,8 @@ def fetch_clients_from_mifos(domain, tenant):
 
         for client in clients_data.get('pageItems', []):
             mobile = client.get('mobileNo')
-            if not mobile:
+            # The programme's accounts pay; they are never beneficiaries (programme_accounts.py)
+            if not mobile or is_programme_account(mobile):
                 continue
 
             # Get client accounts
@@ -135,7 +137,7 @@ def register_with_identity_mapper(namespace, client, registering_institution):
 
     beneficiary = {
         "payeeIdentity": client['mobile'],
-        "paymentModality": "01",
+        "paymentModality": "00",  # 00 = bank account (GovStack §7.1.1): the address is an account number
         "financialAddress": str(client['account_id']).zfill(9),  # Pad to 9 digits
         "bankingInstitutionCode": client['tenant']
     }

@@ -14,6 +14,11 @@ This directory contains various test scripts that are currently in development. 
 
 ## Contents
 
+### `add-tenant-live/add-tenant-runtime.sh`
+Adds a MifosX tenant to the running Fineract with no restart and no outage, in phases (`preflight`, `create`, `migrate`, `verify`, `jobs`, `cleanup`, `all`). See the script's header for how it works and its settings.
+
+> **Not for production use.** This is a dev/test script for Mifos Gazelle clusters only. It writes directly to Fineract's tenant store and runs Liquibase from a throw-away pod, with no rollback if a phase fails part-way. `cleanup --yes` drops the tenant's database. Don't run it against a production Fineract, or any cluster holding data you need to keep.
+
 ### `test-es.sh`
 A script to test Elasticsearch operations, including creating an index and adding sample data.
 

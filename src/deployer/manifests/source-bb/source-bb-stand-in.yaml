@@ -1,0 +1,60 @@
+# Gazelle's source building block stand-in (GAZ-381): receives the batch status push
+# (bulk-processor's X-CallbackURL callback) and serves it back for tests. It replaces
+# mock-payment-schema's callback receiver. The code is a single Java file in the
+# ConfigMap gazelle-source-bb-code, created by paymenthub.sh from SourceBbStandIn.java.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gazelle-source-bb
+  labels:
+    app: gazelle-source-bb
+    app.kubernetes.io/part-of: mifos-gazelle
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gazelle-source-bb
+  template:
+    metadata:
+      labels:
+        app: gazelle-source-bb
+    spec:
+      containers:
+        - name: source-bb
+          image: eclipse-temurin:21
+          imagePullPolicy: IfNotPresent
+          command: ["java", "-Xmx64m", "/app/SourceBbStandIn.java"]
+          ports:
+            - containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              memory: "96Mi"
+              cpu: "20m"
+            limits:
+              memory: "192Mi"
+          volumeMounts:
+            - name: code
+              mountPath: /app
+      volumes:
+        - name: code
+          configMap:
+            name: gazelle-source-bb-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gazelle-source-bb
+  labels:
+    app: gazelle-source-bb
+spec:
+  selector:
+    app: gazelle-source-bb
+  ports:
+    - port: 8080
+      targetPort: 8080

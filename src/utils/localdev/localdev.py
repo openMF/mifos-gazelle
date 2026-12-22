@@ -4,11 +4,16 @@ localdev.py - Runs PHEE components from local builds for local development
 Operator-managed components (PaymentHubDeployment CRs) get spec.localDev set on
 their CR, and the operator renders the hostPath Deployment (PHEE-455). Anything
 without a CR (the operator itself) has its live Deployment patched directly.
+Each switch is also saved as an override file in
+src/deployer/operators/paymenthub/config/cr/local/<name>.yaml (gitignored), which a
+full redeploy and apply-crs.sh merge back in, so the component stays on its build
+(GAZ-385, see localdev-overrides.sh). --restore deletes the file.
 Also handles checking out GitHub repositories for components
 """
 
 import configparser
 import os
+import shutil
 import re
 import subprocess
 from pathlib import Path
@@ -570,6 +575,13 @@ class LocalDevPatcher:
                     cluster_col = f"📦 image {tag}"
                 else:
                     cluster_col = "not deployed"
+                saved = self._override_file(deploy_name).exists()
+                if saved and is_patched:
+                    cluster_col += "  💾"
+                elif saved:
+                    cluster_col += "  ⚠️  saved for redeploys, but not running locally"
+                elif is_patched:
+                    cluster_col += "  ⚠️  not saved: a redeploy puts the image back (re-run localdev.py --component)"
                 patchable_rows.append({'name': component, 'co': co_col, 'up': up_col,
                                        'cluster': cluster_col, 'is_patched': is_patched})
             else:
@@ -615,6 +627,7 @@ class LocalDevPatcher:
         print("  UPSTREAM  commits on upstream/<base_branch> missing from your branch, as of last fetch")
         print("  RUNNING   🔧 your build — (CR) via spec.localDev, (direct) patched Deployment;"
               "  📦 registry image")
+        print(f"            💾 saved, so a redeploy keeps it on your build ({self.OVERRIDE_DIR})")
 
         print(f"\n{'═' * W}\n")
 
@@ -730,8 +743,19 @@ class LocalDevPatcher:
         live_image = live_check.stdout.strip() if live_check.returncode == 0 else ''
         live_is_patched = 'temurin' in live_image
 
+        if live_is_patched and not backup_file.exists() and self._override_file(k8s_deploy_name).exists():
+            # a redeploy put it on the local build from its saved override; a backup now would be of the patch
+            print(f"\n⏭️  Skipping {component} - already on its local build (from {self._override_file(k8s_deploy_name)})")
+            print(f"  💡 --restore puts it back on its image")
+            return True
         if backup_file.exists() and live_is_patched:
             print(f"\n⏭️  Skipping {component} - already k8s-patched")
+            if not self._override_file(k8s_deploy_name).exists():
+                name_q = subprocess.run(['kubectl', 'get', 'deployment', k8s_deploy_name, '-n', k8s_namespace, '-o',
+                                         'jsonpath={.spec.template.spec.containers[0].name}'], capture_output=True, text=True)
+                self._save_override(k8s_deploy_name, 'deployment', hostpath, app_type, image=image,
+                                    mount_path='/usr/share/nginx/html' if app_type == 'webapp' else '',
+                                    container=name_q.stdout.strip())
             print(f"  ℹ️  Backup: {backup_file}")
             print(f"  💡 Use --restore first to re-patch")
             return True
@@ -844,11 +868,63 @@ class LocalDevPatcher:
             return False
 
         print(f"  ✅ Deployment patched — waiting for rollout...")
+        self._save_override(k8s_deploy_name, 'deployment', hostpath, app_type, image=image,
+                            mount_path='/usr/share/nginx/html' if app_type == 'webapp' else '',
+                            container=container.get('name', ''))
         subprocess.run(
             ['kubectl', 'rollout', 'status', 'deployment', k8s_deploy_name,
              '-n', k8s_namespace, '--timeout=120s']
         )
         return True
+
+    # ── Overrides that survive a redeploy (GAZ-385) ─────────────────────────────
+    # A full deploy (paymenthub.sh) and apply-crs.sh merge these files over the committed manifests
+    # (src/utils/localdev/localdev-overrides.sh), on local clusters only. The jar isn't saved: the
+    # newest boot jar in <hostPath>/build/libs is used at deploy time.
+
+    OVERRIDE_DIR = Path(__file__).resolve().parents[3] / 'src' / 'deployer' / 'operators' / 'paymenthub' / 'config' / 'cr' / 'local'
+
+    def _override_file(self, name: str) -> Path:
+        return self.OVERRIDE_DIR / f"{name}.yaml"
+
+    def _save_override(self, name: str, kind: str, hostpath: str, app_type: str,
+                       image: str = '', mount_path: str = '', container: str = '') -> None:
+        """Write the override for one component. kind: 'cr' (spec.localDev) or 'deployment' (the operator)."""
+        import json as _json
+        q = _json.dumps   # a JSON string is a valid YAML scalar, whatever the path holds
+        lines = [
+            f"# Written by localdev.py (GAZ-385): {name} runs from a local build, and a redeploy keeps it there.",
+            "# Not committed. `localdev.py --restore --component <name>` deletes it; a redeploy then uses the image.",
+            f"# localdev-hostpath: {hostpath}",
+            f"# localdev-app-type: {app_type}",
+            f"# localdev-kind: {kind}",
+        ]
+        if kind == 'cr':
+            lines += ["spec:", "  localDev:", "    enabled: true", f"    hostPath: {q(hostpath)}"]
+            if image:
+                lines.append(f"    image: {q(image)}")
+            if mount_path:
+                lines.append(f"    mountPath: {q(mount_path)}")
+        else:
+            mount = mount_path or '/app'
+            lines.insert(5, f"# localdev-container: {container}")
+            lines += ["metadata:", "  annotations:", "    localdev.gazelle.mifos.io/patched: \"true\"",
+                      "spec:", "  template:", "    spec:", "      containers:", f"        - name: {q(container)}"]
+            if image and app_type == 'springboot':
+                lines.append(f"          image: {q(image)}")
+            lines += ["          volumeMounts:", "            - name: local-code", f"              mountPath: {q(mount)}",
+                      "      volumes:", "        - name: local-code", "          hostPath:",
+                      f"            path: {q(hostpath)}", "            type: Directory"]
+        path = self._override_file(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n")
+        print(f"  💾 Saved for redeploys: {path}")
+
+    def _drop_override(self, name: str) -> None:
+        path = self._override_file(name)
+        if path.exists():
+            path.unlink()
+            print(f"  🗑  Removed {path}: a redeploy now uses the image")
 
     # ── Operator-managed components: spec.localDev on the CR (PHEE-455) ──────────
 
@@ -934,6 +1010,8 @@ class LocalDevPatcher:
             print(f"  ❌ kubectl patch failed: {result.stderr.strip()}")
             return False
         print(f"  ✅ spec.localDev set — waiting for the operator...")
+        self._save_override(name, 'cr', hostpath, app_type, image=local_dev.get('image', ''),
+                            mount_path=local_dev.get('mountPath', ''))
         self._wait_for_operator(name, namespace, want_local=True)
         # The operator re-renders the whole Deployment, so an earlier direct patch is gone.
         old_backup = Path.home() / '.localdev-backups' / f"{component}-deployment.json"
@@ -954,6 +1032,7 @@ class LocalDevPatcher:
             if (Path.home() / '.localdev-backups' / f"{component}-deployment.json").exists():
                 return self._restore_k8s_deployment(component)   # patched directly before PHEE-455
             print(f"⏭️  {component}: spec.localDev not set — already on its image")
+            self._drop_override(name)
             return True
         result = self._kubectl('patch', self.CR_KIND, name, '-n', namespace, '--type', 'merge',
                                '-p', '{"spec":{"localDev":null}}')
@@ -961,6 +1040,7 @@ class LocalDevPatcher:
             print(f"  ❌ kubectl patch failed: {result.stderr.strip()}")
             return False
         print(f"✅ Removed spec.localDev from {component} — waiting for the operator...")
+        self._drop_override(name)
         self._wait_for_operator(name, namespace, want_local=False)
         return True
 
@@ -981,7 +1061,89 @@ class LocalDevPatcher:
             return False
         result = subprocess.run(['kubectl', 'wait', '--for=condition=Ready', 'pod', '-l', f'app={name}',
                                  '-n', namespace, '--timeout=300s'])
-        return result.returncode == 0
+        if result.returncode != 0:
+            return False
+        if comp_config.get('app_type') == 'webapp' and comp_config.get('runtime_config_file'):
+            return self._check_runtime_config(component)
+        return True
+
+    # A webapp's image writes its runtime config (API and Keycloak URLs) into the html root when the
+    # container starts. With spec.localDev that root is the host's build output, so a rebuild replaces
+    # the rendered file with the empty placeholder from public/ and the app loses its URLs (the Ops UI
+    # login then fails with "Unable to reach authentication server").
+    RUNTIME_CONFIG_PLACEHOLDER = '__RUNTIME_CONFIG__ = {}'
+
+    def _runtime_config_path(self, component: str) -> Optional[Path]:
+        file = self.config[component].get('runtime_config_file', '').strip()
+        return Path(self._hostpath(component)) / file if file else None
+
+    def _check_runtime_config(self, component: str) -> bool:
+        path = self._runtime_config_path(component)
+        if path is None:
+            return True
+        if not path.is_file():
+            print(f"  ❌ {path} is missing: the pod's runtime config was not written")
+            return False
+        if self.RUNTIME_CONFIG_PLACEHOLDER in path.read_text():
+            print(f"  ❌ {path} is still the build's empty placeholder")
+            print(f"  💡 ./localdev.py --refresh-config --component {component}")
+            return False
+        print(f"  ✅ runtime config in place: {path}")
+        return True
+
+    def refresh_runtime_config(self, component: str) -> bool:
+        """Re-render a webapp's runtime config file by running the image's own script in the pod."""
+        if component not in self.config:
+            print(f"❌ Unknown component '{component}'")
+            return False
+        comp_config = self.config[component]
+        script = comp_config.get('runtime_config_script', '').strip()
+        if comp_config.get('app_type') != 'webapp' or not script:
+            print(f"⏭️  {component}: no runtime_config_script in localdev.ini — nothing to refresh")
+            return True
+        name = comp_config['k8s_deploy_name']
+        namespace = comp_config.get('k8s_namespace', 'paymenthub')
+        print(f"🔧 Re-rendering {component} runtime config ({script} in the pod)...")
+        # every replica mounts the same host directory, so one pod writing it is enough
+        result = self._kubectl('exec', '-n', namespace, f'deployment/{name}', '--', script)
+        if result.returncode != 0:
+            print(f"  ❌ kubectl exec failed: {result.stderr.strip()}")
+            return False
+        return self._check_runtime_config(component)
+
+    def _webapp_build_command(self, repo: Path) -> list:
+        """npm on the host if there is one; else the same build in a node container, as this user."""
+        if shutil.which('npm'):
+            return ['sh', '-c', 'npm run build']
+        image = self.config['DEFAULT'].get('node_build_image', 'node:20-alpine')
+        return ['docker', 'run', '--rm', '-u', f'{os.getuid()}:{os.getgid()}', '-e', 'HOME=/tmp',
+                '-v', f'{repo}:/app', '-w', '/app', image, 'sh', '-c', 'npm run build']
+
+    def rebuild_component(self, component: str) -> bool:
+        """Build a webapp's dist/ in its checkout, then put the runtime config back."""
+        if component not in self.config:
+            print(f"❌ Unknown component '{component}'")
+            return False
+        comp_config = self.config[component]
+        if comp_config.get('app_type') != 'webapp':
+            print(f"❌ --rebuild handles webapps. For {component}: build the jar, then "
+                  f"./localdev.py --restart --component {component}")
+            return False
+        info = self._repo_info(component)
+        if not info or not (info['path'] / 'package.json').is_file():
+            print(f"❌ {component}: no checkout with a package.json — run --checkout first")
+            return False
+        repo = info['path']
+        if not (repo / 'node_modules').is_dir():
+            print(f"❌ {repo}/node_modules is missing — run npm ci there first")
+            return False
+        cmd = self._webapp_build_command(repo)
+        print(f"🔨 Building {component} in {repo}")
+        print(f"  + {' '.join(cmd)}", flush=True)
+        if subprocess.run(cmd, cwd=repo).returncode != 0:
+            print(f"  ❌ build failed")
+            return False
+        return self.refresh_runtime_config(component)
 
     def _resolve_jarpath(self, component: str, hostpath: str) -> Optional[str]:
         """
@@ -1019,7 +1181,10 @@ class LocalDevPatcher:
         backup_file = backup_dir / f"{component}-deployment.json"
 
         if not backup_file.exists():
+            if k8s_deploy_name == self.OPERATOR_DEPLOYMENT:
+                return self._restore_operator_from_manifest(k8s_namespace)
             print(f"❌ No k8s backup found for {component}: {backup_file}")
+            self._drop_override(k8s_deploy_name)
             return False
 
         with open(backup_file, 'r') as f:
@@ -1040,10 +1205,26 @@ class LocalDevPatcher:
 
         backup_file.unlink()
         print(f"✅ Restored {component} k8s deployment — waiting for rollout...")
+        self._drop_override(k8s_deploy_name)
         subprocess.run(
             ['kubectl', 'rollout', 'status', 'deployment', k8s_deploy_name,
              '-n', k8s_namespace, '--timeout=120s']
         )
+        return True
+
+    def _restore_operator_from_manifest(self, namespace: str) -> bool:
+        """The operator came up on its local build from a redeploy (no backup): apply its committed manifest."""
+        manifest = Path(__file__).resolve().parents[3] / 'src' / 'deployer' / 'operators' / 'paymenthub' / 'operator_deployment.yaml'
+        text = manifest.read_text().replace('value: "false" # localdev-opt-in', 'value: "true" # localdev-opt-in')
+        # replace, not apply: apply would keep the hostPath volume and command it doesn't mention
+        result = subprocess.run(['kubectl', 'replace', '-n', namespace, '-f', '-'], input=text, capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f"  ❌ kubectl replace failed: {result.stderr.strip()}")
+            return False
+        print(f"✅ Restored the operator from {manifest} — waiting for rollout...")
+        self._drop_override(self.OPERATOR_DEPLOYMENT)
+        subprocess.run(['kubectl', 'rollout', 'status', 'deployment', self.OPERATOR_DEPLOYMENT,
+                        '-n', namespace, '--timeout=120s'])
         return True
 
     def restore_deployment(self, component: str) -> bool:
@@ -1139,6 +1320,12 @@ Examples:
 
   # Pick up a rebuilt jar
   ./localdev.py --restart --component bulk-processor
+
+  # Rebuild the Ops UI dist/ and put its runtime config (API/Keycloak URLs) back
+  ./localdev.py --rebuild --component operationsui-react
+
+  # Put the runtime config back after building dist/ yourself
+  ./localdev.py --refresh-config --component operationsui-react
         """
     )
     
@@ -1187,6 +1374,16 @@ Examples:
         help='Restart the component pod(s) to pick up a rebuilt jar (use with --component)'
     )
     parser.add_argument(
+        '--rebuild',
+        action='store_true',
+        help="Build a webapp's dist/ and re-render its runtime config (use with --component)"
+    )
+    parser.add_argument(
+        '--refresh-config',
+        action='store_true',
+        help="Re-render a webapp's runtime config after you rebuilt dist/ yourself (use with --component)"
+    )
+    parser.add_argument(
         '--clean-backups',
         action='store_true',
         help='Remove stale localdev backup files whose deployments have been replaced by a full redeploy'
@@ -1199,11 +1396,19 @@ Examples:
 
         if args.clean_backups:
             patcher.clean_backups()
-        elif args.restart:
+        elif args.restart or args.rebuild or args.refresh_config:
+            flag = '--restart' if args.restart else '--rebuild' if args.rebuild else '--refresh-config'
             if not args.component:
-                print("❌ --restart needs --component")
+                print(f"❌ {flag} needs --component")
                 sys.exit(1)
-            patcher.restart_component(args.component)
+            if args.restart:
+                ok = patcher.restart_component(args.component)
+            elif args.rebuild:
+                ok = patcher.rebuild_component(args.component)
+            else:
+                ok = patcher.refresh_runtime_config(args.component)
+            if not ok:
+                sys.exit(1)
         elif args.status:
             patcher.status_all()
         elif args.checkout:
