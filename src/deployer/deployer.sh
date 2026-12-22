@@ -130,7 +130,7 @@ create_namespace() {
 
   # Create namespace if it still doesn't exist
   if ! kubectl get namespace "$namespace" > /dev/null 2>&1; then
-    kubectl create namespace "$namespace" > /dev/null 2>&1
+    kubectl create namespace "$namespace" --dry-run=client -o yaml 2>/dev/null | kubectl apply -f - > /dev/null 2>&1
     check_command_execution $? "kubectl create namespace $namespace"
   fi
 
@@ -373,9 +373,9 @@ deploy_apps() {
   # Ensure infra is up before any DPG deployment. The idempotency guard inside
   # deploy_infrastructure makes this a no-op if infra is already running.
   # Skip when infra itself is being deployed — its case arm handles that below.
-  # Also skip for an OpenSPP-only deploy: OpenSPP brings its own PostGIS DB and does not use
-  # the shared infra chart.
-  if [[ "$appsToDeploy" != *"infra"* && "$appsToDeploy" != "openspp" ]]; then
+  # Also skip for an OpenSPP-only deploy (brings its own PostGIS DB) and for
+  # setup-data (HTTP data seeding + local CSV generation only).
+  if [[ "$appsToDeploy" != *"infra"* && "$appsToDeploy" != "openspp" && "$appsToDeploy" != "setup-data" ]]; then
     deploy_infrastructure "false"
   fi
 
