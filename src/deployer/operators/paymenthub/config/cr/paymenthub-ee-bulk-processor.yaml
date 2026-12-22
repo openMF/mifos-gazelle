@@ -127,7 +127,7 @@ spec:
       value: "true"
     # Batch authorization (PHEE-493): before paying, the batch's payer's bank checks that the
     # payer's Fineract account is active, in the batch's currency and holds the batch total
-    # (connector-ams-mifosx, POST /batches/<id>?command=authorize, at MOCK_PAYMENT_SCHEMA_CONTACTPOINT
+    # (connector-ams-mifosx, POST /batches/<id>?command=authorize, at BATCH_AUTHORIZATION_CONTACTPOINT
     # below). A batch it declines, or one whose rows name more than one payer, ends at Batch Failed.
     - name: CONFIG_AUTHORIZATION_ENABLED
       value: "true"
@@ -176,9 +176,13 @@ spec:
     # total_transactions=0.
     - name: IDENTITY_ACCOUNT_MAPPER_HOSTNAME
       value: "http://paymenthub-ee-account-mapper:80"
-    # The batch authorizer (the setting keeps its old name, mock-payment-schema.contactpoint):
-    # connector-ams-mifosx, the payer's bank, since PHEE-493. mock-payment-schema's threshold
-    # authorizer approved anything under a fixed amount, whatever the balance.
+    # The batch authorizer, batch-authorization.contactpoint (PHEE-411): connector-ams-mifosx,
+    # the payer's bank, since PHEE-493. mock-payment-schema's threshold authorizer approved
+    # anything under a fixed amount, whatever the balance.
+    - name: BATCH_AUTHORIZATION_CONTACTPOINT
+      value: "http://paymenthub-ee-connector-ams-mifosx:80"
+    # The old name, for the image Gazelle pins until GAZ-395 (it predates PHEE-411); the new
+    # build warns that it is ignored. Remove it with the pin bump.
     - name: MOCK_PAYMENT_SCHEMA_CONTACTPOINT
       value: "http://paymenthub-ee-connector-ams-mifosx:80"
     # bulk_processor.hostname default is http://ph-ee-connector-bulk:82 -- besides the
