@@ -26,7 +26,7 @@ Checks that every Gazelle ingress answers, plus the services that have no ingres
 Runs the paymenthub-ee-e2e-tests Cucumber suite against this cluster, from a pod it creates in the Payment Hub namespace and removes afterwards; the reports are copied under `/tmp`. `verify-payment-flows.py --e2e` runs it.
 
 ### `test-es.sh`
-A script to test Elasticsearch operations, including creating an index and adding sample data.
+A script to test Elasticsearch operations, including creating an index and adding sample data. It reaches Elasticsearch through a port-forward, because its ingress is off by default (GAZ-271).
 
 ### Usage
 

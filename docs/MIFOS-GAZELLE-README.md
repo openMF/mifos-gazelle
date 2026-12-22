@@ -176,7 +176,7 @@ Once `kubectl get pods -A` or `~/local/bin/k9s` shows all pods running:
 | Redpanda Console (Kafka UI) | https://redpanda-console.mifos.gazelle.test | console login* |
 | Mongo Express (MongoDB browser) | https://mongoexpress.mifos.gazelle.test | console login* |
 
-\* **Console login.** The consoles that show payment data, or can change it, sit behind a browser login (NGINX basic auth), so they aren't open to anyone who can reach the cluster's ingress. That covers Zeebe Operate, MinIO, Kibana, Elasticsearch, Redpanda and Mongo Express. The user is `console_username` in `config/config.ini` (`admin`). The password is `console_password`; when it's empty, one is generated on the first deploy. Read it with:
+\* **Console login.** The consoles that show payment data, or can change it, sit behind a browser login (NGINX basic auth), so they aren't open to anyone who can reach the cluster's ingress. That covers Zeebe Operate, MinIO, Kibana, Redpanda and Mongo Express, and Elasticsearch when its debug ingress is on. The user is `console_username` in `config/config.ini` (`admin`). The password is `console_password`; when it's empty, one is generated on the first deploy. Read it with:
 
 ```bash
 kubectl get secret gazelle-console-auth -n infra -o jsonpath='{.data.password}' | base64 -d
@@ -272,45 +272,27 @@ Add the following to your **local** `/etc/hosts` (or Windows `C:\Windows\System3
 ### MifosX
 
 ```
-# Linux/macOS
-<VM-IP> mifos.mifos.gazelle.test workflow.mifos.gazelle.test credit-bureau.mifos.gazelle.test loan-module.mifos.gazelle.test message-gateway.mifos.gazelle.test
-
-# Windows (one per line)
 <VM-IP> mifos.mifos.gazelle.test
 <VM-IP> workflow.mifos.gazelle.test
-<VM-IP> credit-bureau.mifos.gazelle.test
-<VM-IP> loan-module.mifos.gazelle.test
-<VM-IP> message-gateway.mifos.gazelle.test
 ```
 
 Login at https://mifos.mifos.gazelle.test with user `mifos` / password `password`. Select tenant: `default`, `greenbank`, `bluebank` or `redbank`.
 
 For the MifosX components Gazelle deploys — Fineract, the web app, reporting, the workflow engine and credit bureau integration — and how to use each, see [MIFOSX.md](MIFOSX.md).
 
-### vNext
+### vNext and the infrastructure consoles
 
 ```
-# Linux/macOS
-<VM-IP> vnextadmin.mifos.gazelle.test elasticsearch.mifos.gazelle.test kibana.mifos.gazelle.test mongoexpress.mifos.gazelle.test fspiop.mifos.gazelle.test bluebank.mifos.gazelle.test greenbank.mifos.gazelle.test redpanda-console.mifos.gazelle.test
-
-# Windows (one per line)
 <VM-IP> vnextadmin.mifos.gazelle.test
-<VM-IP> elasticsearch.mifos.gazelle.test
+<VM-IP> fspiop.mifos.gazelle.test
 <VM-IP> kibana.mifos.gazelle.test
 <VM-IP> mongoexpress.mifos.gazelle.test
-<VM-IP> fspiop.mifos.gazelle.test
-<VM-IP> bluebank.mifos.gazelle.test
-<VM-IP> greenbank.mifos.gazelle.test
 <VM-IP> redpanda-console.mifos.gazelle.test
 ```
 
 ### Payment Hub EE
 
 ```
-# Linux/macOS
-<VM-IP> ops.mifos.gazelle.test ops-bk.mifos.gazelle.test keycloak-ops.mifos.gazelle.test minio-console.mifos.gazelle.test zeebe-operate.mifos.gazelle.test bulk-processor.mifos.gazelle.test channel.mifos.gazelle.test vouchers.mifos.gazelle.test
-
-# Windows (one per line)
 <VM-IP> ops.mifos.gazelle.test
 <VM-IP> ops-bk.mifos.gazelle.test
 <VM-IP> keycloak-ops.mifos.gazelle.test
@@ -318,10 +300,22 @@ For the MifosX components Gazelle deploys — Fineract, the web app, reporting, 
 <VM-IP> zeebe-operate.mifos.gazelle.test
 <VM-IP> bulk-processor.mifos.gazelle.test
 <VM-IP> channel.mifos.gazelle.test
-<VM-IP> vouchers.mifos.gazelle.test
 ```
 
-The Operations Web UI (`ops`) needs `ops-bk` (its API) and `keycloak-ops` (its login) as well. `setup-env.sh` writes the full list, including hosts for optional components, on a local cluster.
+The Operations Web UI (`ops`) needs `ops-bk` (its API) and `keycloak-ops` (its login) as well. One host per line works on Linux, macOS and Windows. On a local cluster `setup-env.sh` writes these names, plus the names of the optional components (OpenSPP, OpenG2P). The list lives in `src/utils/gazelle-hosts.sh`.
+
+### Debug ingresses (off by default)
+
+A default deploy publishes only the hosts above (GAZ-271). Four more ingresses are off, because nothing outside the cluster needs them: the raw Elasticsearch API and the MifosX credit-bureau, loan-module and message-gateway APIs. Elasticsearch itself is always deployed. Kibana, Operate and the importers reach it inside the cluster. To publish these ingresses, set `debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, run `sudo ./setup-env.sh` (it adds the names below to `/etc/hosts` on a local cluster), and redeploy:
+
+```
+<VM-IP> elasticsearch.mifos.gazelle.test
+<VM-IP> credit-bureau.mifos.gazelle.test
+<VM-IP> loan-module.mifos.gazelle.test
+<VM-IP> message-gateway.mifos.gazelle.test
+```
+
+Without them, reach a service with `kubectl port-forward`; the `src/utils/demo-*.sh` scripts do that for the MifosX modules.
 
 ---
 

@@ -187,15 +187,22 @@ create_ams_fineract_secret() {
 deploy_ph_infra_helm() {
   local pheeInfraChartPath="$RUN_DIR/src/deployer/helm/paymenthub-infra"
 
-  log_step "Updating FQDNs in Helm override values"
-  apply_domain_to_file "$PH_VALUES_FILE" "$GAZELLE_DOMAIN"
-  log_ok
+  # The domain goes into a copy in the work dir, so a deploy leaves config/ph_values.yaml unchanged.
+  local ph_values=""
+  if [ -n "$PH_VALUES_FILE" ]; then
+    log_step "Updating FQDNs in Helm override values"
+    mkdir -p "$DEPLOY_WORK_DIR"
+    ph_values="$DEPLOY_WORK_DIR/ph_values.yaml"
+    cp "$PH_VALUES_FILE" "$ph_values"
+    apply_domain_to_file "$ph_values" "$GAZELLE_DOMAIN"
+    log_ok
+  fi
 
   ensure_helm_dependencies "$pheeInfraChartPath"
 
   local helm_cmd=(helm upgrade --install "$PH_INFRA_RELEASE_NAME" "$pheeInfraChartPath" -n "$PH_NAMESPACE" --wait --timeout 1200s)
-  if [ -n "$PH_VALUES_FILE" ]; then
-    helm_cmd+=(-f "$PH_VALUES_FILE")
+  if [ -n "$ph_values" ]; then
+    helm_cmd+=(-f "$ph_values")
   fi
 
   log_step "Helm install ($PH_INFRA_RELEASE_NAME)"
@@ -423,42 +430,6 @@ deploy_bpmns() {
   else
     log_warn "$failed BPMN upload(s) failed. Re-run manually: src/utils/deployBpmn-gazelle.sh"
   fi
-}
-
-#------------------------------------------------------------------------------
-# Function: are_bpmns_loaded
-# Description: Checks if the required number of BPMN diagrams are loaded in Zeebe Operate.
-# Parameters:
-#   $1 - Minimum required number of BPMNs (default: 1)
-# Returns:
-#   0 if the required number of BPMNs are loaded, 1 otherwise.
-#------------------------------------------------------------------------------
-are_bpmns_loaded() {
-  local MIN_REQUIRED=${1:-1}
-  local ES_URL="http://elasticsearch.$GAZELLE_DOMAIN"
-  local INDEX="zeebe-record_process_*"
-
-  local COUNT
-  COUNT=$(curl -s "$ES_URL/$INDEX/_search" \
-      -H 'Content-Type: application/json' \
-      -d '{
-        "size": 0,
-        "query": { "term": { "valueType": "PROCESS" } },
-        "aggs": {
-          "by_bpmn_id": {
-            "composite": {
-              "size": 1000,
-              "sources": [ { "bpmn_id": { "terms": { "field": "value.bpmnProcessId" } } } ]
-            },
-            "aggs": { "latest_version": { "max": { "field": "value.version" } } }
-          }
-        }
-      }' 2>/dev/null | jq -r '.aggregations.by_bpmn_id.buckets | length // 0')
-
-  [[ "$COUNT" =~ ^[0-9]+$ ]] || { log_with_verbose_check "$debug" "$DEBUG" "ES query failed — assuming BPMNs not loaded"; return 1; }
-
-  log_with_verbose_check "$debug" "$DEBUG" "Unique BPMNs already deployed: $COUNT"
-  (( COUNT >= MIN_REQUIRED )) && return 0 || return 1
 }
 
 #------------------------------------------------------------------------------

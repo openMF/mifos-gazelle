@@ -75,7 +75,7 @@ To access vNext services from another machine:
 2. Add the following hostnames to the hosts file on the desktop or laptop where your browser is running:
 
 ```
-<deployment-ip>  vnextadmin.mifos.gazelle.test elasticsearch.mifos.gazelle.test kibana.mifos.gazelle.test mongoexpress.mifos.gazelle.test redpanda-console.mifos.gazelle.test fspiop.mifos.gazelle.test
+<deployment-ip>  vnextadmin.mifos.gazelle.test kibana.mifos.gazelle.test mongoexpress.mifos.gazelle.test redpanda-console.mifos.gazelle.test fspiop.mifos.gazelle.test
 ```
 
 ### Available vNext and support infrastructure Services
@@ -83,6 +83,8 @@ To access vNext services from another machine:
 - Management Consoles (behind the console login: user `admin`, password from `config/config.ini` or generated on the first deploy; see [Deployed web consoles](MIFOS-GAZELLE-README.md#deployed-web-consoles)):
   - MongoDB Express: https://mongoexpress.mifos.gazelle.test
   - Redpanda Console (Kafka): https://redpanda-console.mifos.gazelle.test
+
+The raw Elasticsearch API has no ingress by default (GAZ-271); Kibana is the way in. To publish it, see [Debug ingresses](MIFOS-GAZELLE-README.md#debug-ingresses-off-by-default).
 
 Gazelle no longer deploys the vNext testing-toolkit banks (`bluebank`/`greenbank` hosts): its banks are real Fineract tenants with Payment Hub EE in front of them. To send a payment through the switch, run `src/utils/make-payment.sh` or `src/utils/batch/verify-payment-flows.py --only payment-interop`.
 
@@ -94,7 +96,6 @@ Gazelle no longer deploys the vNext testing-toolkit banks (`bluebank`/`greenbank
 3. Add entries in this format (one host per line):
 ```
 192.168.56.100 vnextadmin.mifos.gazelle.test 
-192.168.56.100 elasticsearch.mifos.gazelle.test 
 192.168.56.100 kibana.mifos.gazelle.test 
 192.168.56.100 mongoexpress.mifos.gazelle.test 
 192.168.56.100 redpanda-console.mifos.gazelle.test 

@@ -115,7 +115,7 @@ Both source `commandline.sh` which sources all other modules and parses CLI flag
 
 All deployment settings live in `config/config.ini` (INI format, parsed with `crudini`). Sections:
 - `[general]` — mode, domain, version, startup timeout, logging
-- `[kubernetes]` — environment type (`local`/`remote`), k3s version, resource minimums
+- `[kubernetes]` — environment type (`local`/`remote`), k3s version, resource minimums, `localdev_overrides`, `debug_ingresses` (off: no Elasticsearch API, credit-bureau, loan-module or message-gateway ingresses; the host list for every component is `src/utils/gazelle-hosts.sh`)
 - `[multinode]` — extra nodes to join (host, SSH user, identity file, role)
 - `[dockerhub]` — optional credentials to raise Docker Hub pull rate limits
 - `[mysql]` — how the data-loading scripts reach Payment Hub's MySQL (service, port-forward port, wait)
