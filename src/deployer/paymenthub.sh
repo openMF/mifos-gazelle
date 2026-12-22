@@ -146,15 +146,21 @@ cleanup_phee_cluster_rbac() {
 
 # Function: deploy_source_bb_stand_in
 # Description: Gazelle's source-BB stand-in (GAZ-381): receives batch status pushes
-#   (bulk-processor's X-CallbackURL callback) for the test scripts, in place of
-#   mock-payment-schema's receiver. A single Java file run on eclipse-temurin:21.
+#   (bulk-processor's X-CallbackURL callback) and vouchers' callbacks (GAZ-400) for the
+#   test scripts, in place of mock-payment-schema's receiver. A single Java file run on
+#   eclipse-temurin:21. A changed file restarts the pod, which only reads it at start.
 deploy_source_bb_stand_in() {
   local dir="$RUN_DIR/src/deployer/manifests/source-bb"
+  local code_applied
   log_step "Deploying the source-BB stand-in"
-  kubectl create configmap gazelle-source-bb-code -n "$PH_NAMESPACE" --from-file="$dir/SourceBbStandIn.java" \
-    --dry-run=client -o yaml | kubectl apply -f - > /dev/null \
+  code_applied=$(kubectl create configmap gazelle-source-bb-code -n "$PH_NAMESPACE" --from-file="$dir/SourceBbStandIn.java" \
+    --dry-run=client -o yaml | kubectl apply -f -) \
     && kubectl apply -n "$PH_NAMESPACE" -f "$dir/source-bb-stand-in.yaml" > /dev/null \
     || { log_failed "deploying the source-BB stand-in"; return 1; }
+  if [[ "$code_applied" == *configured* ]]; then
+    kubectl rollout restart deployment/gazelle-source-bb -n "$PH_NAMESPACE" > /dev/null \
+      || { log_failed "restarting the source-BB stand-in"; return 1; }
+  fi
   log_ok
 }
 

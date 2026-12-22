@@ -13,17 +13,19 @@ import java.util.regex.Pattern;
 /**
  * Gazelle's source building block stand-in (GAZ-381): it receives the batch status push (bulk-processor's
  * X-CallbackURL callback) as a GovStack source would, and serves the last one per batch so tests can check it.
- * It replaces mock-payment-schema's callback receiver, which Gazelle stops deploying.
+ * It replaces mock-payment-schema's callback receiver, which Gazelle stops deploying. It receives vouchers'
+ * callbacks too (GAZ-400), which vouchers sends with PUT.
  *
- * POST /batches/{correlationId}/callback  stores the body (200)
- * GET  /batches/{correlationId}/callback  the last body stored (200), or 404
- * GET  /                                  200 (readiness)
+ * POST or PUT /batches/{id}/callback   stores the body (200)
+ * POST or PUT /vouchers/{id}/callback  stores the body (200)
+ * GET  /batches/{id}/callback, /vouchers/{id}/callback  the last body stored (200), or 404
+ * GET  /                               200 (readiness)
  *
  * Run with: java SourceBbStandIn.java (Java 21, no dependencies). In memory only, and it keeps the newest 1000.
  */
 public class SourceBbStandIn {
 
-    private static final Pattern CALLBACK = Pattern.compile("^/batches/([A-Za-z0-9._-]{1,128})/callback$");
+    private static final Pattern CALLBACK = Pattern.compile("^/(batches|vouchers)/([A-Za-z0-9._-]{1,128})/callback$");
     private static final int MAX_BATCHES = 1000;
     private static final int MAX_BODY = 1_000_000;
     private static final Map<String, String> CALLBACKS = new ConcurrentHashMap<>();
@@ -50,14 +52,14 @@ public class SourceBbStandIn {
                 send(exchange, 404, "not found");
                 return;
             }
-            String id = m.group(1);
-            if ("POST".equals(method)) {
+            String id = m.group(1) + "/" + m.group(2);
+            if ("POST".equals(method) || "PUT".equals(method)) {
                 byte[] body = exchange.getRequestBody().readNBytes(MAX_BODY);
                 if (CALLBACKS.size() >= MAX_BATCHES && !CALLBACKS.containsKey(id)) {
                     CALLBACKS.clear();
                 }
                 CALLBACKS.put(id, new String(body, StandardCharsets.UTF_8));
-                System.out.println("Batch callback received for " + id);
+                System.out.println("Callback received for " + id);
                 send(exchange, 200, "received");
             } else if ("GET".equals(method)) {
                 String stored = CALLBACKS.get(id);
