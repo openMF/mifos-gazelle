@@ -258,7 +258,7 @@ Registers credit-bureau credentials, pulls client and address data from Fineract
 
 | | |
 |---|---|
-| URL | `http://credit-bureau.<GAZELLE_DOMAIN>` |
+| URL | `http://credit-bureau.<GAZELLE_DOMAIN>`: a debug ingress, off by default (see [Reaching the modules](#reaching-the-modules)) |
 | Port | `8081` |
 | Health | `GET /credit-bureaus` |
 | Database | `creditbureau` on the shared PostgreSQL |
@@ -281,7 +281,7 @@ Delivers SMS and email on behalf of MifosX through a REST push interface, with p
 
 | | |
 |---|---|
-| URL | `http://message-gateway.<GAZELLE_DOMAIN>` |
+| URL | `http://message-gateway.<GAZELLE_DOMAIN>`: a debug ingress, off by default (see [Reaching the modules](#reaching-the-modules)) |
 | Ports | `9191` (REST API) · `5009` (delivery-status callbacks) |
 | Health | `GET /actuator/health` |
 | Database | `messagegateway` on the shared PostgreSQL |
@@ -320,7 +320,7 @@ This module is the only one that needs Fineract itself reconfigured. Fineract pu
 
 | | |
 |---|---|
-| URL | `http://loan-module.<GAZELLE_DOMAIN>` |
+| URL | `http://loan-module.<GAZELLE_DOMAIN>`: a debug ingress, off by default (see [Reaching the modules](#reaching-the-modules)) |
 | Port | `8080` |
 | Health | `GET /actuator/health` |
 | Database | `loanrisk` on the shared PostgreSQL (R2DBC at runtime, JDBC for Liquibase migrations) |
@@ -380,23 +380,26 @@ The deploy recreates the namespace, restores the demo-data dump, applies the man
 
 Open `https://mifos.<GAZELLE_DOMAIN>` — by default `https://mifos.mifos.gazelle.test` — and log in as `mifos` / `password`. Select tenant `greenbank`, `bluebank` or `default`.
 
-Each extension module has its own ingress — browse or `curl` them at `http://workflow.<GAZELLE_DOMAIN>`, `http://credit-bureau.<GAZELLE_DOMAIN>`, `http://message-gateway.<GAZELLE_DOMAIN>` and `http://loan-module.<GAZELLE_DOMAIN>`, as shown in their sections above.
+### Reaching the modules
 
-### /etc/hosts entries
+The workflow engine has an ingress, `http://workflow.<GAZELLE_DOMAIN>`: the OpenSPP agri-credit demo calls it. The credit-bureau, loan-module and message-gateway modules have no ingress by default (GAZ-271): nothing outside the cluster needs them, and their APIs have no login. Two ways to reach one:
 
-`setup-env.sh` writes these automatically. If you set the machine up before a module's ingress was added, re-run `sudo ./setup-env.sh -u $USER` to pick up its hostname.
+- **A port-forward.** The `src/utils/demo-credit-bureau.sh`, `demo-loan-module.sh` and `demo-message-gateway.sh` scripts do this themselves. By hand, for example: `kubectl -n mifosx port-forward svc/credit-bureau 8081:8081`, then use `http://localhost:8081` wherever this page says `http://credit-bureau.<GAZELLE_DOMAIN>`.
+- **The debug ingresses.** Set `debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, run `sudo ./setup-env.sh -u $USER` (it adds the hosts below to `/etc/hosts` on a local cluster), and redeploy. The URLs on this page then work as written.
 
 ```
-# Linux/macOS
-<VM-IP> fineract.mifos.gazelle.test mifos.mifos.gazelle.test workflow.mifos.gazelle.test credit-bureau.mifos.gazelle.test loan-module.mifos.gazelle.test message-gateway.mifos.gazelle.test
-
-# Windows (one per line)
-<VM-IP> mifos.mifos.gazelle.test
-<VM-IP> fineract.mifos.gazelle.test
-<VM-IP> workflow.mifos.gazelle.test
 <VM-IP> credit-bureau.mifos.gazelle.test
 <VM-IP> loan-module.mifos.gazelle.test
 <VM-IP> message-gateway.mifos.gazelle.test
+```
+
+### /etc/hosts entries
+
+`setup-env.sh` writes these automatically on a local cluster:
+
+```
+<VM-IP> mifos.mifos.gazelle.test
+<VM-IP> workflow.mifos.gazelle.test
 ```
 
 ---

@@ -80,6 +80,8 @@ deploy_mifosx_from_yaml() {
     log_ok
 
     log_step "Copying MifosX manifests to working directory"
+    # start from an empty copy: cp -r keeps files removed from the repo, and they would be applied (GAZ-271)
+    rm -rf "${DEPLOY_WORK_DIR:?}/mifosx"
     mkdir -p "$DEPLOY_WORK_DIR/mifosx"
     cp -r "$BASE_DIR/src/deployer/manifests/mifosx/." "$DEPLOY_WORK_DIR/mifosx/"
     log_ok
@@ -92,6 +94,15 @@ deploy_mifosx_from_yaml() {
     apply_domain_to_file "$MIFOSX_MANIFESTS_DIR/loan-module-ingress.yaml" "$GAZELLE_DOMAIN"
     apply_domain_to_file "$MIFOSX_MANIFESTS_DIR/message-gateway-ingress.yaml" "$GAZELLE_DOMAIN"
     log_ok
+
+    # These module APIs' ingresses are debug ingresses (GAZ-271): nothing outside the cluster
+    # uses them, so they are published only when debug_ingresses is on. The workflow engine
+    # keeps its ingress: the OpenSPP agri-credit demo calls it from outside the cluster.
+    if ! debug_ingresses_on; then
+      rm -f "$MIFOSX_MANIFESTS_DIR/credit-bureau-ingress.yaml" \
+            "$MIFOSX_MANIFESTS_DIR/loan-module-ingress.yaml" \
+            "$MIFOSX_MANIFESTS_DIR/message-gateway-ingress.yaml"
+    fi
 
     check_mifosx_images "$MIFOSX_MANIFESTS_DIR"
 
