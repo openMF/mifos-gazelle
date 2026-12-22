@@ -152,7 +152,7 @@ add_hosts() {
         local PHEEHOSTS=( ops.$DOMAIN ops-bk.$DOMAIN \
             bulk-processor.$DOMAIN connector-bulk.$DOMAIN messagegateway.$DOMAIN \
             minio-console.$DOMAIN bill-pay.$DOMAIN channel.$DOMAIN \
-            channel-gsma.$DOMAIN crm.$DOMAIN mockpayment.$DOMAIN \
+            channel-gsma.$DOMAIN crm.$DOMAIN \
             mojaloop.$DOMAIN vouchers.$DOMAIN \
             zeebeops.$DOMAIN zeebe-operate.$DOMAIN zeebe-gateway.$DOMAIN \
             notifications.$DOMAIN )

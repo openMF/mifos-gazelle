@@ -28,7 +28,7 @@ MIFOS_AUTH="mifos:password"
 
 usage() {
 cat <<EOF
-Usage: $0 [-f <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn> | -A <payee_account_number>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-a <amount>] [-v]
+Usage: $0 [-c <config_file>] [-p <payer_msisdn>] [-r <payee_msisdn> | -A <payee_account_number>] [-t <tenant_id>] [-d <payee_dfsp_id>] [-a <amount>] [-v] [-V]
  -c Path to config.ini file (default: ../config/config.ini) [optional]
  -p Payer MSISDN (default: auto-detect first client from payer tenant) [optional]
  -r Payee MSISDN (default: auto-detect first client from payee tenant) [optional]

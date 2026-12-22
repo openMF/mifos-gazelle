@@ -139,7 +139,7 @@ kubectl set env deployment/paymenthub-ee-operator -n paymenthub LOCALDEV_ENABLED
 ```
 This also needs an operator build that includes PHEE-455 (openMF/paymenthub-ee-k8s-operators). The pinned image (`dev-7350a2c` or later, in `operator_deployment.yaml`) has it. To test operator changes of your own, run it from a local build ([below](#running-the-operator-from-a-local-build)).
 
-A full redeploy (`./run.sh -m deploy`) reapplies the CR files with `kubectl apply`, which keeps a `localDev` that `localdev.py` added. `cleanapps` deletes the CRs, so a fresh deploy starts on images.
+A redeploy (`./run.sh -m deploy`, or `src/utils/apply-crs.sh`) keeps every component you switched to a local build: `localdev.py` saves each one in `src/deployer/operators/paymenthub/config/cr/local/<name>.yaml` (gitignored), and the deploy merges those files over the committed CRs on a local cluster. That holds after `cleanapps` too, since the saved files stay. `--restore` deletes a component's file; `--status` marks saved components with 💾. To deploy everything from images, set `GAZELLE_LOCALDEV_OVERRIDES=false`, or `localdev_overrides = false` under `[kubernetes]` in `config/config.ini`.
 
 ---
 
@@ -426,5 +426,5 @@ chmod 644 ~/your-project/build/libs/*.jar
 ## Notes
 
 - **Single-node only:** `hostPath` is node-specific. This tooling is designed for single-node k3s local development.
-- **Redeploys:** `./run.sh -m deploy` keeps CR-mode `localDev` settings, but reapplies the operator's own Deployment, which undoes a k8s-direct patch. `--status` then shows a stale backup; run `--clean-backups`, then `--setup` again.
+- **Redeploys:** `./run.sh -m deploy` keeps every saved local build, the operator's k8s-direct one included (its saved file is applied to the operator's Deployment). Run `--restore`, or delete the component's file in `config/cr/local/`, to go back to the image. A file for a component Gazelle no longer deploys (for example `paymenthub-ee-connector-mock-payment-schema.yaml`) is never used; delete it to keep `--status` tidy.
 - **Remote debugging:** Add JVM debug flags to the command in the patched deployment, then `kubectl port-forward deployment/your-component 5005:5005 -n paymenthub`.

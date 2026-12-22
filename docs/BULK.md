@@ -33,8 +33,8 @@ Key flags: `-c config.ini`, `-f csv`, `-t tenant`, `-g` (GovStack), `-i register
 Submits all 5 standard scenarios and polls operations-app until complete, then prints a pass/fail summary.
 
 ```bash
-./verify-batches.py              # interactive — prompts for config + scenario selection
-./verify-batches.py -c ~/my.ini  # non-interactive, all scenarios
+./verify-batches.py              # on a terminal it asks for the config and the scenarios
+./verify-batches.py -c ~/my.ini  # all scenarios, no questions (also when run from a script or the console)
 ```
 
 Scenarios:
@@ -47,6 +47,15 @@ Scenarios:
 | 5 | Programme / Closedloop at redbank: greenbank's SocialWelfare programme pays redbank's customers; the rows are handed to redbank and paid there, on-us, from the programme's account at redbank | greenbank | yes |
 
 Before the GovStack scenarios it reads account-mapper's data back (GAZ-380): every beneficiary of the registering institutions used must have a two-digit payment modality (`00`-`04`), a financial address and a Gazelle bank, and the CSV's payees must be registered. If not, it stops with exit status 2 and says what's wrong (for example, a one-digit modality means account-mapper needs PHEE-474; a missing payee means re-running `generate-mifos-vnext-data.py`). `--no-data-check` skips it.
+
+The other checks in `src/utils/batch/`, each runnable on its own or all together with `verify-payment-flows.py` ([TESTING.md](TESTING.md)):
+
+| Script | Checks |
+|---|---|
+| `verify-batch-authorization.py` | the payer's bank declines a batch it can't pay, and the batch ends failed |
+| `verify-prepayment-validation.py` | a programme batch at redbank stops before paying when a payee's account or the programme's balance is wrong |
+| `verify-vouchers.py` | vouchers: create, activate, redeem and pay, a second redeem refused, an unregistered payee, a declined create |
+| `verify-payment-flows.py` | all of the above plus single payments, and writes one report |
 
 `verify-govstack-rejections.py` checks the GovStack failure path: a payee the account mapper doesn't know is left out, counted as failed, and reported to the source. See [ON-US.md](ON-US.md).
 
@@ -134,13 +143,14 @@ This is expected. Individual transfer records go through intermediate states dur
 
 To check the authoritative batch result from the database:
 ```bash
-kubectl exec -n paymenthub operationsmysql-0 -- env MYSQL_PWD=ethieTieCh8ahv mysql -uroot tenants \
-  -e "SELECT batch_id, total_transactions, completed, status, completed_at FROM batches ORDER BY id DESC LIMIT 5\G"
+# each tenant has its own database: greenbank, bluebank, redbank
+kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" greenbank \
+  -e "SELECT BATCH_ID, TOTAL_TRANSACTIONS, COMPLETED, FAILED, STATUS, COMPLETED_AT FROM batches ORDER BY ID DESC LIMIT 5"'
 ```
 
 ### Batch total shows 0 or status stays ACCEPTED/IN_PROGRESS indefinitely
 
-- **GovStack mode:** check that the identity-account-mapper has entries for your institution: `kubectl exec -n infra mysql-0 -- mysql -umifos -ppassword identity_account_mapper -e "SELECT COUNT(*) FROM identity_details WHERE registering_institution_id = 'greenbank'"`
+- **GovStack mode:** check that the identity-account-mapper has entries for your institution: `kubectl exec -n paymenthub operationsmysql-0 -- sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" identity_account_mapper -e "SELECT COUNT(*) FROM identity_details WHERE registering_institution_id = \"greenbank\""'`
 - **Any mode:** check bulk-processor logs for errors: `kubectl logs -n paymenthub -l app=paymenthub-ee-bulk-processor --tail=100`
 - **Mojaloop batches:** check for Zeebe incidents at https://zeebe-operate.mifos.gazelle.test
 

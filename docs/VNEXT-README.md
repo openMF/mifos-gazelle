@@ -17,7 +17,7 @@ git clone --branch dev https://github.com/openMF/mifos-gazelle.git
 cd mifos-gazelle
 
 # Set up environment (one-time)
-sudo ./setup-env.sh 
+sudo ./setup-env.sh -u $USER
 
 # Deploy only vNext and the underlying infrastructure services 
 ./run.sh -m deploy -d true -a vnext
@@ -75,17 +75,16 @@ To access vNext services from another machine:
 2. Add the following hostnames to the hosts file on the desktop or laptop where your browser is running:
 
 ```
-<deployment-ip>  vnextadmin.mifos.gazelle.test elasticsearch.mifos.gazelle.test kibana.mifos.gazelle.test mongoexpress.mifos.gazelle.test kafkaconsole.mifos.gazelle.test fspiop.mifos.gazelle.test bluebank.mifos.gazelle.test greenbank.mifos.gazelle.test
+<deployment-ip>  vnextadmin.mifos.gazelle.test elasticsearch.mifos.gazelle.test kibana.mifos.gazelle.test mongoexpress.mifos.gazelle.test redpanda-console.mifos.gazelle.test fspiop.mifos.gazelle.test
 ```
 
 ### Available vNext and support infrastructure Services
-- Admin Interface: http://vnextadmin.mifos.gazelle.test 
-- Testing Toolkit: 
-  - Blue Bank: http://bluebank.mifos.gazelle.test 
-  - Green Bank: http://greenbank.mifos.gazelle.test 
-- Management Consoles:
-  - MongoDB Express: http://mongoexpress.mifos.gazelle.test 
-  - Kafka Console: http://kafkaconsole.mifos.gazelle.test 
+- Admin Interface: https://vnextadmin.mifos.gazelle.test (admin / superMegaPass)
+- Management Consoles (behind the console login: user `admin`, password from `config/config.ini` or generated on the first deploy; see [Deployed web consoles](MIFOS-GAZELLE-README.md#deployed-web-consoles)):
+  - MongoDB Express: https://mongoexpress.mifos.gazelle.test
+  - Redpanda Console (Kafka): https://redpanda-console.mifos.gazelle.test
+
+Gazelle no longer deploys the vNext testing-toolkit banks (`bluebank`/`greenbank` hosts): its banks are real Fineract tenants with Payment Hub EE in front of them. To send a payment through the switch, run `src/utils/make-payment.sh` or `src/utils/batch/verify-payment-flows.py --only payment-interop`.
 
 ## Windows Users Guide
 
@@ -98,10 +97,8 @@ To access vNext services from another machine:
 192.168.56.100 elasticsearch.mifos.gazelle.test 
 192.168.56.100 kibana.mifos.gazelle.test 
 192.168.56.100 mongoexpress.mifos.gazelle.test 
-192.168.56.100 kafkaconsole.mifos.gazelle.test 
+192.168.56.100 redpanda-console.mifos.gazelle.test 
 192.168.56.100 fspiop.mifos.gazelle.test 
-192.168.56.100 bluebank.mifos.gazelle.test 
-192.168.56.100 greenbank.mifos.gazelle.test 
 ```
 4. Flush DNS cache:
 ```cmd
@@ -132,6 +129,7 @@ ipconfig /flushdns
 | `GET /transfers/{ID}` always answers `transferState: "COMMITTED"`, with no fulfilment | A `RECEIVED`, `RESERVED` or `ABORTED` transfer is reported committed | Still there (fspiop-api-svc 0.6.14) |
 | A committed fulfil without a `fulfilment` is accepted and forwarded | A commit carries no proof | Not checked |
 | 3208 "not found" is also sent when the switch can't read its own store, or before a prepare is stored | "Not found" doesn't prove the switch never had the transfer | Not checked |
+| A transfer below one currency unit (0.20, 0.99 USD) fails in the builtin ledger ("Invalid entry amount", FSPIOP 2000), and the unhandled rejection crashes transfers-command-handler-svc, which replays the same message and crash-loops | Every Mojaloop transfer after it stalls until vNext is redeployed. Don't send sub-unit amounts through the switch | Not checked |
 | A prepare that arrives after its expiry is accepted. If no payee fulfils, it stays `RESERVED` with no expiry. A fulfil after expiry still commits | A transfer can be committed after its expiry, or hold the payer's liquidity indefinitely | The expired prepare is rejected (HTTP 400, 3101) since mid-2024. The fulfil after expiry still commits |
 
 What works: a transfer the switch receives before its expiry, and that no payee fulfils, is aborted about a second after expiry, and the payer gets `PUT /transfers/{ID}/error` with 3303 "Transfer expired".
@@ -150,10 +148,11 @@ What works: a transfer the switch receives before its expiry, and that no payee 
 **Testing limits on Beta1:** the payer's rejection path (error callback → hold released → `FAILED`) can't be triggered on demand. An expired prepare is committed, and changing participant endpoints or limits needs vNext admin rights with maker-checker.
 
 ## Troubleshooting
-1. Verify installation success by accessing http://vnextadmin.mifos.gazelle.test 
+1. Verify installation success by accessing https://vnextadmin.mifos.gazelle.test 
 2. Check pod status: `kubectl get pods -A or use k9s`
 3. Review logs in `/tmp` directory (configurable location)
 4. Watch for warning messages about pod startup times
+5. Every Mojaloop transfer stalls, and `transfers-command-handler-svc` is in CrashLoopBackOff: a transfer below one currency unit was probably sent (see the defects table above). Redeploy vNext with `./run.sh -m deploy -a vnext`.
 
 ## Usage Notes
 - Scripts provide deployment guidance through console messages
