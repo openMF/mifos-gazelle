@@ -22,6 +22,7 @@ spec:
   # The connector's API is on 5000 (the only port the image EXPOSEs). 7070 is its built-in Fineract stub
   # (server.port, under /fineract), used only with ams.local.enabled=false; it isn't exposed.
   image: docker.io/openmf/paymenthub-ee-connector-ams-mifosx:dev-bf91d06
+  imagePullPolicy: IfNotPresent
   containerPort: 5000
   resources:
     limits:

@@ -19,6 +19,7 @@ spec:
   # still lives on a separate Tomcat port 8080 — confirmed live (Docker
   # `EXPOSE 5000` in the image was incomplete; both ports are actually bound).
   image: docker.io/openmf/paymenthub-ee-connector-mojaloop:dev-ec1dbec
+  imagePullPolicy: IfNotPresent
   containerPort: 5000
   resources:
     limits:

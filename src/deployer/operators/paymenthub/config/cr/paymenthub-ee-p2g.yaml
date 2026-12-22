@@ -20,6 +20,7 @@ spec:
     name: ph-ee-config
   replicas: 1
   image: docker.io/openmf/paymenthub-ee-p2g:dev-58449c3
+  imagePullPolicy: IfNotPresent
   containerPort: 8080
   resources:
     limits:

@@ -22,6 +22,7 @@ spec:
   # 5000, actuator on a separate 8080 — matches existing containerPort/probes
   # exactly, no other fields need to change.
   image: docker.io/openmf/paymenthub-ee-zeebe-ops:dev-286ea05
+  imagePullPolicy: IfNotPresent
   containerPort: 5000
   resources:
     limits:

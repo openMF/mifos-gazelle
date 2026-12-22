@@ -361,7 +361,7 @@ deploy_apps() {
         fi
         ;;
       "paymenthub")
-        deploy_ph
+        deploy_ph || return 1
         ;;
       "mastercard-demo")
         if [[ "$redeploy" == "true" ]]; then
@@ -375,11 +375,11 @@ deploy_apps() {
         deploy_mastercard
         ;;
       "openg2p")
-        deploy_openg2p
+        deploy_openg2p || return 1
         ;;
       "openspp")
         # deploy_openspp handles redeploy itself, so its checks run before anything is removed.
-        deploy_openspp
+        deploy_openspp || return 1
         ;;
       *)
         log_error "Unknown application '$app'. This should have been caught by validation."

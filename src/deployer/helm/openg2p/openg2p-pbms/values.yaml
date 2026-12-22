@@ -155,35 +155,15 @@ pbms:
   ############################################################
         nodeSelector:
           dedicated: openg2p
-        tolerations:
-          - key: dedicated
-            operator: Equal
-            value: openg2p
-            effect: NoSchedule
       backup:
         cronjob:
           nodeSelector:
             dedicated: openg2p
-          tolerations:
-            - key: dedicated
-              operator: Equal
-              value: openg2p
-              effect: NoSchedule
       readReplicas:
         nodeSelector:
           dedicated: openg2p
-        tolerations:
-          - key: dedicated
-            operator: Equal
-            value: openg2p
-            effect: NoSchedule
     nodeSelector:
       dedicated: openg2p
-    tolerations:
-      - key: dedicated
-        operator: Equal
-        value: openg2p
-        effect: NoSchedule
   minio:
     enabled: false
 
@@ -194,19 +174,9 @@ pbms:
   ############################################################
     nodeSelector:
       dedicated: openg2p
-    tolerations:
-      - key: dedicated
-        operator: Equal
-        value: openg2p
-        effect: NoSchedule
     provisioning:
       nodeSelector:
         dedicated: openg2p
-      tolerations:
-        - key: dedicated
-          operator: Equal
-          value: openg2p
-          effect: NoSchedule
   redis:
     image:
       registry: docker.io
@@ -231,19 +201,9 @@ pbms:
     master:
       nodeSelector:
         dedicated: openg2p
-      tolerations:
-        - key: dedicated
-          operator: Equal
-          value: openg2p
-          effect: NoSchedule
     replica:
       nodeSelector:
         dedicated: openg2p
-      tolerations:
-        - key: dedicated
-          operator: Equal
-          value: openg2p
-          effect: NoSchedule
   openg2p-pbms-bg-task-api:
     postgresCheckerInit:
       image:
@@ -259,11 +219,6 @@ pbms:
 
     nodeSelector:
       dedicated: openg2p
-    tolerations:
-      - key: dedicated
-        operator: Equal
-        value: openg2p
-        effect: NoSchedule
   openg2p-pbms-bg-task-celery-beat-producers:
     postgresCheckerInit:
       image:
@@ -279,11 +234,6 @@ pbms:
 
     nodeSelector:
       dedicated: openg2p
-    tolerations:
-      - key: dedicated
-        operator: Equal
-        value: openg2p
-        effect: NoSchedule
   openg2p-pbms-bg-task-celery-workers:
     postgresCheckerInit:
       image:
@@ -298,58 +248,23 @@ pbms:
         memory: 768Mi
     nodeSelector:
       dedicated: openg2p
-    tolerations:
-      - key: dedicated
-        operator: Equal
-        value: openg2p
-        effect: NoSchedule
   keymanager:
     nodeSelector:
       dedicated: openg2p
-    tolerations:
-      - key: dedicated
-        operator: Equal
-        value: openg2p
-        effect: NoSchedule
     artifactory:
       nodeSelector:
         dedicated: openg2p
-      tolerations:
-        - key: dedicated
-          operator: Equal
-          value: openg2p
-          effect: NoSchedule
     postgresql:
       backup:
         cronjob:
           nodeSelector:
             dedicated: openg2p
-          tolerations:
-            - key: dedicated
-              operator: Equal
-              value: openg2p
-              effect: NoSchedule
       primary:
         nodeSelector:
           dedicated: openg2p
-        tolerations:
-          - key: dedicated
-            operator: Equal
-            value: openg2p
-            effect: NoSchedule
       readReplicas:
         nodeSelector:
           dedicated: openg2p
-        tolerations:
-          - key: dedicated
-            operator: Equal
-            value: openg2p
-            effect: NoSchedule
     softhsm:
       nodeSelector:
         dedicated: openg2p
-      tolerations:
-        - key: dedicated
-          operator: Equal
-          value: openg2p
-          effect: NoSchedule
