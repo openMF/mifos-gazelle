@@ -21,14 +21,17 @@ pg_exec_i() { kubectl exec -i -n "$NAMESPACE" "$POD_NAME" -- env PGPASSWORD="$PG
 # \connect + schema + data), so restoring is safe whether or not the DB exists.
 dump_databases() {
   echo "Dumping Fineract databases from pod $POD_NAME (ns $NAMESPACE) to $DUMP_FILE"
-  : > "$DUMP_FILE"
+  local tmp_file="${DUMP_FILE}.tmp"
+  : > "$tmp_file"
   for db in $FIN_DBS; do
     echo "  -> dumping $db"
-    if ! pg_exec pg_dump -U "$PG_USER" -h 127.0.0.1 --create --clean --if-exists -d "$db" >> "$DUMP_FILE"; then
-      echo "Error: Failed to dump database $db."
+    if ! pg_exec pg_dump -U "$PG_USER" -h 127.0.0.1 --create --clean --if-exists -d "$db" >> "$tmp_file"; then
+      echo "Error: Failed to dump database $db." >&2
+      rm -f "$tmp_file"
       exit 1
     fi
   done
+  mv "$tmp_file" "$DUMP_FILE"
   echo "Database dump saved to $DUMP_FILE"
 }
 
