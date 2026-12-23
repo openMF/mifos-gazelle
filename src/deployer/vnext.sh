@@ -24,6 +24,8 @@ deploy_vnext() {
   log_ok
 
   log_step "Copying vNext manifests to working directory"
+  # start from an empty copy: cp -r keeps files removed from the repo, and they would be applied (GAZ-271)
+  rm -rf "${DEPLOY_WORK_DIR:?}/vnext"
   mkdir -p "$DEPLOY_WORK_DIR/vnext"
   cp -r "$BASE_DIR/src/deployer/manifests/vnext/." "$DEPLOY_WORK_DIR/vnext/"
   log_ok

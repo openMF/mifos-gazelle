@@ -61,7 +61,7 @@ src/utils/make-payment.sh -t redbank -d bluebank -a 5      # accepted, then refu
   - greenbank registers its own, bluebank's, and redbank's (for the programme);
   - redbank registers only its own.
 - **A payee the mapper doesn't know** is left out and the rest are paid. It counts as a failed transaction in the batch's figures, and the batch status push to the source lists it (`numberOfFailedCases`, `failedAccountLookups` with `RJCT` / `AC03`). `src/utils/batch/verify-govstack-rejections.py` checks all of this.
-- **Batch authorization** is switched off in Gazelle until the payer bank authorizes batches itself (PHEE-493).
+- **Batch authorization** is on: before paying, the payer's bank (connector-ams-mifosx) checks that the payer's account is active, in the batch's currency and holds the batch total (PHEE-493). A batch it declines ends at Batch Failed. `src/utils/batch/verify-batch-authorization.py` checks this.
 - **Batch status pushes** go to Gazelle's source-BB stand-in (`gazelle-source-bb` in the paymenthub namespace). It replaces mock-payment-schema's receiver; `GET /batches/<correlation id>/callback` shows the last push for a batch.
 
 ## Components this needs

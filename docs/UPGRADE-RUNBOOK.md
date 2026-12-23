@@ -42,7 +42,7 @@ src/utils/build-and-import-image.sh \
     --platform linux/amd64,linux/arm64 --push
 ```
 
-Repeat for `mifos-x-credit-bureau-plugin` and `reactive-loan-module`. `--platform linux/amd64,linux/arm64` is what keeps Apple Silicon and Raspberry Pi working and requires `--push`; see [BUILDING-IMAGES.md](BUILDING-IMAGES.md). Then update the pins from step 2 to the tags you pushed.
+Repeat for `mifos-x-credit-bureau-plugin` (its default branch is `main`) and `mifos-x-reactive-loan-module` (default branch `dev`, as for `mifos-workflow`). Build from the commit you mean to ship: `git clone -b <branch>` or check out a tag. `--platform linux/amd64,linux/arm64` is what keeps Apple Silicon and Raspberry Pi working and requires `--push`; see [BUILDING-IMAGES.md](BUILDING-IMAGES.md). Then update the pins from step 2 to the tags you pushed.
 
 If a module fails to build against the new Fineract, fix it **upstream** rather than in a fork — that is what keeps the next upgrade cheap.
 

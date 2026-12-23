@@ -14,6 +14,11 @@
 # A springboot component's jar isn't stored: the newest boot jar in <hostpath>/build/libs is used at
 # deploy time, so a rebuild with a new jar name still works.
 #
+# localdev.py --debug (GAZ-66) writes <name>.debug next to these, with one header line:
+#   # localdev-debug-options: -agentlib:jdwp=...
+# Its JDK_JAVA_OPTIONS entry is appended to the CR's spec.environment, so the JVM listens for a debugger,
+# whether the component runs its image or a local build. --debug-off deletes it.
+#
 # Opt out (deploy everything from its image): GAZELLE_LOCALDEV_OVERRIDES=false, or
 # `localdev_overrides = false` under [kubernetes] in config/config.ini.
 #
@@ -34,7 +39,7 @@ localdev_overrides_active() {
   if command -v crudini &>/dev/null && [[ -f "$RUN_DIR/config/config.ini" ]]; then
     _localdev_off "$(crudini --get "$RUN_DIR/config/config.ini" kubernetes localdev_overrides 2>/dev/null || true)" && return 1
   fi
-  compgen -G "$LOCALDEV_OVERRIDE_DIR/*.yaml" > /dev/null
+  compgen -G "$LOCALDEV_OVERRIDE_DIR/*.yaml" > /dev/null || compgen -G "$LOCALDEV_OVERRIDE_DIR/*.debug" > /dev/null
 }
 
 # localdev_manifest_name <file>: metadata.name of the (single-document) manifest.
@@ -50,9 +55,28 @@ localdev_boot_jar() {
 }
 
 # localdev_apply_override <manifest file>
-# Prints the manifest with its component's override merged in, or unchanged when it has none or the
-# override can't be used (a warning says why, and that component deploys from its image).
+# Prints the manifest with its component's overrides merged in: the local build (<name>.yaml), then the
+# debugger agent (<name>.debug). Unchanged when it has none, or when one can't be used (a warning says
+# why, and the component deploys without it).
 localdev_apply_override() {
+  local file="$1" name dbg out options patch res
+  name=$(localdev_manifest_name "$file")
+  dbg="$LOCALDEV_OVERRIDE_DIR/${name}.debug"
+  if [[ -z "$name" || ! -f "$dbg" ]]; then _localdev_apply_build "$file"; return 0; fi
+
+  out=$(_localdev_apply_build "$file")
+  options=$(sed -n 's/^# localdev-debug-options: //p' "$dbg")
+  patch="[{\"op\":\"add\",\"path\":\"/spec/environment/-\",\"value\":{\"name\":\"JDK_JAVA_OPTIONS\",\"value\":\"${options}\"}}]"
+  if [[ "$options" != *jdwp* ]] || ! res=$(printf '%s\n' "$out" | kubectl patch --local -f - --type json -p "$patch" -o yaml 2>&1); then
+    echo "  ⚠️  localdev: $name starts without the debugger: $dbg didn't apply${res:+ ($res)}" >&2
+    printf '%s\n' "$out"; return 0
+  fi
+  printf '%s\n' "$res"
+  echo "  🐞 localdev: $name listens for a debugger (port ${options##*:})" >&2
+}
+
+# _localdev_apply_build <manifest file>: the manifest with its local-build override (<name>.yaml) merged in.
+_localdev_apply_build() {
   local file="$1" name ov
   name=$(localdev_manifest_name "$file")
   ov="$LOCALDEV_OVERRIDE_DIR/${name}.yaml"

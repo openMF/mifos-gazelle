@@ -23,6 +23,7 @@ spec:
   # 5000 hosts the beneficiary CRUD rest() routes only. Verified end-to-end
   # live: POST /channel/transfer on 8443 returns 200 with a transactionId.
   image: docker.io/openmf/paymenthub-ee-connector-channel:dev-a73bb9e
+  imagePullPolicy: IfNotPresent
   containerPort: 8443
   resources:
     limits:
@@ -96,8 +97,12 @@ spec:
       value: "bb,tenants"
     # Which payer flow each tenant runs (GAZ-381). It replaces the tenants profile's list
     # whole (a list binds from one source). greenbank and redbank use PayerFundTransfer,
-    # which pays a payee at the payer's own bank on-us first. No tenant pays through the
-    # mock scheme any more; the transaction-request flows still use it.
+    # which pays a payee at the payer's own bank on-us first. No flow runs on
+    # mock-payment-schema, which Gazelle no longer deploys (GAZ-392), except request-to-pay
+    # (/channel/collection, /channel/transactionRequest): it keeps its existing
+    # minimal_mock_transfer_request mapping, as it was, and isn't tested on Gazelle 2.1.0.
+    # That flow's payment steps are mock-payment-schema's workers, so without the mock a
+    # request starts and doesn't finish.
     - name: SPRING_APPLICATION_JSON
       value: '{"bpmns":{"tenants":[{"id":"greenbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}","outbound-transfer-request":"minimal_mock_transfer_request-{dfspid}"}},{"id":"bluebank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}"}},{"id":"redbank","flows":{"payment-transfer":"PayerFundTransfer-{dfspid}","outbound-transfer-request":"minimal_mock_transfer_request-{dfspid}"}}]}}'
     - name: ZEEBE_BROKER_CONTACTPOINT

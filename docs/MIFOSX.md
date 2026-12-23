@@ -258,7 +258,7 @@ Registers credit-bureau credentials, pulls client and address data from Fineract
 
 | | |
 |---|---|
-| URL | `http://credit-bureau.<GAZELLE_DOMAIN>` |
+| URL | `http://credit-bureau.<GAZELLE_DOMAIN>`: a debug ingress, off by default (see [Reaching the modules](#reaching-the-modules)) |
 | Port | `8081` |
 | Health | `GET /credit-bureaus` |
 | Database | `creditbureau` on the shared PostgreSQL |
@@ -281,7 +281,7 @@ Delivers SMS and email on behalf of MifosX through a REST push interface, with p
 
 | | |
 |---|---|
-| URL | `http://message-gateway.<GAZELLE_DOMAIN>` |
+| URL | `http://message-gateway.<GAZELLE_DOMAIN>`: a debug ingress, off by default (see [Reaching the modules](#reaching-the-modules)) |
 | Ports | `9191` (REST API) · `5009` (delivery-status callbacks) |
 | Health | `GET /actuator/health` |
 | Database | `messagegateway` on the shared PostgreSQL |
@@ -314,13 +314,13 @@ No real SMS or email provider credentials are configured in Gazelle, so nothing 
 
 ### Loan Assessment Module
 
-A reactive loan risk assessment service. It consumes Fineract's external events from Kafka, scores loan applications, and writes results to its own database. Built on Spring WebFlux with R2DBC rather than blocking JDBC. Source: [openMF/reactive-loan-module](https://github.com/openMF/reactive-loan-module).
+A reactive loan risk assessment service. It consumes Fineract's external events from Kafka, scores loan applications, and writes results to its own database. Built on Spring WebFlux with R2DBC rather than blocking JDBC. Source: [openMF/mifos-x-reactive-loan-module](https://github.com/openMF/mifos-x-reactive-loan-module).
 
 This module is the only one that needs Fineract itself reconfigured. Fineract publishes external events to Kafka (`FINERACT_EXTERNAL_EVENTS_ENABLED`, `FINERACT_EXTERNAL_EVENTS_KAFKA_ENABLED`), and an `enable-loan-events` initContainer on `fineract-server` switches on the six event types this module listens for — `LoanCreatedBusinessEvent`, `LoanApplicationModifiedBusinessEvent`, `LoanRejectedBusinessEvent`, `LoanWithdrawnByApplicantBusinessEvent`, `DocumentCreatedBusinessEvent` and `DocumentDeletedBusinessEvent` — **on the `default` tenant only**. Adding an event type or another tenant means editing that initContainer, not the loan module.
 
 | | |
 |---|---|
-| URL | `http://loan-module.<GAZELLE_DOMAIN>` |
+| URL | `http://loan-module.<GAZELLE_DOMAIN>`: a debug ingress, off by default (see [Reaching the modules](#reaching-the-modules)) |
 | Port | `8080` |
 | Health | `GET /actuator/health` |
 | Database | `loanrisk` on the shared PostgreSQL (R2DBC at runtime, JDBC for Liquibase migrations) |
@@ -380,23 +380,26 @@ The deploy recreates the namespace, restores the demo-data dump, applies the man
 
 Open `https://mifos.<GAZELLE_DOMAIN>` — by default `https://mifos.mifos.gazelle.test` — and log in as `mifos` / `password`. Select tenant `greenbank`, `bluebank` or `default`.
 
-Each extension module has its own ingress — browse or `curl` them at `http://workflow.<GAZELLE_DOMAIN>`, `http://credit-bureau.<GAZELLE_DOMAIN>`, `http://message-gateway.<GAZELLE_DOMAIN>` and `http://loan-module.<GAZELLE_DOMAIN>`, as shown in their sections above.
+### Reaching the modules
 
-### /etc/hosts entries
+The workflow engine has an ingress, `http://workflow.<GAZELLE_DOMAIN>`: the OpenSPP agri-credit demo calls it. The credit-bureau, loan-module and message-gateway modules have no ingress by default (GAZ-271): nothing outside the cluster needs them, and their APIs have no login. Two ways to reach one:
 
-`setup-env.sh` writes these automatically. If you set the machine up before a module's ingress was added, re-run `sudo ./setup-env.sh -u $USER` to pick up its hostname.
+- **A port-forward.** The `src/utils/demo-credit-bureau.sh`, `demo-loan-module.sh` and `demo-message-gateway.sh` scripts do this themselves. By hand, for example: `kubectl -n mifosx port-forward svc/credit-bureau 8081:8081`, then use `http://localhost:8081` wherever this page says `http://credit-bureau.<GAZELLE_DOMAIN>`.
+- **The debug ingresses.** Set `debug_ingresses = true` under `[kubernetes]` in `config/config.ini`, run `sudo ./setup-env.sh -u $USER` (it adds the hosts below to `/etc/hosts` on a local cluster), and redeploy. The URLs on this page then work as written.
 
 ```
-# Linux/macOS
-<VM-IP> fineract.mifos.gazelle.test mifos.mifos.gazelle.test workflow.mifos.gazelle.test credit-bureau.mifos.gazelle.test loan-module.mifos.gazelle.test message-gateway.mifos.gazelle.test
-
-# Windows (one per line)
-<VM-IP> mifos.mifos.gazelle.test
-<VM-IP> fineract.mifos.gazelle.test
-<VM-IP> workflow.mifos.gazelle.test
 <VM-IP> credit-bureau.mifos.gazelle.test
 <VM-IP> loan-module.mifos.gazelle.test
 <VM-IP> message-gateway.mifos.gazelle.test
+```
+
+### /etc/hosts entries
+
+`setup-env.sh` writes these automatically on a local cluster:
+
+```
+<VM-IP> mifos.mifos.gazelle.test
+<VM-IP> workflow.mifos.gazelle.test
 ```
 
 ---
@@ -411,7 +414,8 @@ Build and publish with [`src/utils/build-and-import-image.sh`](BUILDING-IMAGES.m
 
 ```bash
 # Workflow Engine — multi-architecture, pushed to the registry
-git clone https://github.com/openMF/mifos-workflow.git
+# (main: dev's build moved to Mifos's build conventions and no longer has a Dockerfile)
+git clone -b main https://github.com/openMF/mifos-workflow.git
 src/utils/build-and-import-image.sh \
     -n <namespace>/mifos-workflow -t <tag> \
     -c mifos-workflow -f mifos-workflow/Dockerfile \
@@ -425,10 +429,10 @@ src/utils/build-and-import-image.sh \
     --platform linux/amd64,linux/arm64 --push
 
 # Loan Assessment — multi-architecture, pushed to the registry
-git clone https://github.com/openMF/reactive-loan-module.git
+git clone https://github.com/openMF/mifos-x-reactive-loan-module.git
 src/utils/build-and-import-image.sh \
     -n <namespace>/mifos-x-reactive-loan-module -t <tag> \
-    -c reactive-loan-module -f reactive-loan-module/Dockerfile \
+    -c mifos-x-reactive-loan-module -f mifos-x-reactive-loan-module/Dockerfile \
     --platform linux/amd64,linux/arm64 --push
 ```
 

@@ -12,6 +12,7 @@ spec:
   # Migrated to paymenthub-ee-connector-bulk (Java 21/Spring Boot 3.4). Port
   # unchanged (8080), confirmed via `docker inspect`.
   image: docker.io/openmf/paymenthub-ee-connector-bulk:dev-6e0a0bf
+  imagePullPolicy: IfNotPresent
   containerPort: 8080
   resources:
     limits:
@@ -104,12 +105,6 @@ spec:
       value: "/api/v1/batch"
     - name: OPERATIONS_APP_ENDPOINTS_BATCH_DETAIL
       value: "/api/v1/batch/detail"
-    - name: MOCK_PAYMENT_SCHEMA_CONTACTPOINT
-      value: "http://paymenthub-ee-connector-mock-payment-schema:8080"
-    - name: MOCK_PAYMENT_SCHEMA_ENDPOINTS_BATCH_SUMMARY
-      value: "/mockapi/v1/batch"
-    - name: MOCK_PAYMENT_SCHEMA_ENDPOINTS_BATCH_DETAIL
-      value: "/mockapi/v1/batch/detail"
     - name: BULK_PROCESSOR_CONTACTPOINT
       value: "http://paymenthub-ee-bulk-processor:80"
     - name: BULK_PROCESSOR_ENDPOINTS_BATCH_TRANSACTION

@@ -139,10 +139,10 @@ Response Status: 202
 Partial batch and transfer details are available in the Payment Hub operations web UI at:
 
 ```
-http://ops.<GAZELLE_DOMAIN>
+https://ops.<GAZELLE_DOMAIN>
 ```
 
-where `GAZELLE_DOMAIN` is set in your `config/config.ini` (e.g. `http://ops.mifos.gazelle.test`). Note that transfer-level detail (Mastercard Payment IDs, SWIFT codes) is only visible via the connector logs and database queries below — the UI shows batch status and per-transfer status/amounts but not CBS-specific fields.
+where `GAZELLE_DOMAIN` is set in your `config/config.ini` (e.g. `https://ops.mifos.gazelle.test`; log in as mifos / password and pick the tenant). Note that transfer-level detail (Mastercard Payment IDs, SWIFT codes) is only visible via the connector logs and database queries below — the UI shows batch status and per-transfer status/amounts but not CBS-specific fields.
 
 ### Connector logs
 

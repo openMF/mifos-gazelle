@@ -137,7 +137,7 @@ def register_with_identity_mapper(namespace, client, registering_institution):
 
     beneficiary = {
         "payeeIdentity": client['mobile'],
-        "paymentModality": "01",
+        "paymentModality": "00",  # 00 = bank account (GovStack §7.1.1): the address is an account number
         "financialAddress": str(client['account_id']).zfill(9),  # Pad to 9 digits
         "bankingInstitutionCode": client['tenant']
     }
@@ -148,7 +148,6 @@ def register_with_identity_mapper(namespace, client, registering_institution):
     }
 
     headers = {
-        "X-CallbackURL": "http://paymenthub-ee-connector-mock-payment-schema:8080/beneficiary/registration/callback",
         "X-Registering-Institution-ID": registering_institution,
         "Content-Type": "application/json",
         "Accept": "application/json"

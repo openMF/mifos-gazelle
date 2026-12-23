@@ -66,12 +66,10 @@ deploy_openg2p() {
   create_namespace "$OPENG2P_NAMESPACE"
   log_ok
 
-  log_step "Creating OpenG2P TLS secret"
   create_ingress_secret "$OPENG2P_NAMESPACE" \
     "openg2p.$GAZELLE_DOMAIN" \
     "openg2p-tls" \
-    "social-registry.$GAZELLE_DOMAIN,pbms.$GAZELLE_DOMAIN,spar.$GAZELLE_DOMAIN,g2p-bridge.$GAZELLE_DOMAIN,keycloak.$GAZELLE_DOMAIN,*.$GAZELLE_DOMAIN"
-  log_ok
+    "social-registry.$GAZELLE_DOMAIN,pbms.$GAZELLE_DOMAIN,spar.$GAZELLE_DOMAIN,g2p-bridge.$GAZELLE_DOMAIN,keycloak.$GAZELLE_DOMAIN,*.$GAZELLE_DOMAIN" || return 1
 
   # The charts emit Istio/logging/monitoring objects Gazelle has no controllers for.
   # Installing just the CRDs lets them apply harmlessly; traffic routes via NGINX.
@@ -219,6 +217,13 @@ _deploy_openg2p_release() {
   log_step "Updating FQDNs in $release_name values"
   apply_domain_to_file "$chart_work/values.yaml" "$GAZELLE_DOMAIN"
   log_ok
+
+  # No node labelled dedicated=openg2p (single machine, EKS/AKS): drop the
+  # nodeSelector so the pods can run on any node instead of staying Pending.
+  if ! kubectl get nodes -l dedicated=openg2p -o name 2>/dev/null | grep -q .; then
+    log_with_level "$INFO" "No node labelled dedicated=openg2p; $release_name can run on any node"
+    sed -i '/nodeSelector:$/{N;s/nodeSelector:\n *dedicated: openg2p$/nodeSelector: {}/}' "$chart_work/values.yaml"
+  fi
 
   log_step "Fetching $release_name chart dependencies"
   ensure_helm_dependencies "$chart_work"
